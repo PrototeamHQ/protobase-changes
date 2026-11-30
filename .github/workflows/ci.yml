@@ -35,3 +35,36 @@ jobs:
           go build ./...
           go vet -tags integration ./...
           go test -race -tags integration ./tests/
+
+  # Builds the release assets as a tag would, publishing nothing: every platform's binary must check out against
+  # SHA256SUMS, and the Linux x64 binary must print the version it was built with. The SQLite store's tests run with
+  # CGO off too, as the released binaries are built, since the test job above runs them with CGO on.
+  release-build:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: 0.0.0-ci.${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - run: scripts/build-release.sh "$VERSION" "$RUNNER_TEMP/release"
+      - name: Check the checksums
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          test "$(wc -l < SHA256SUMS)" -eq 5
+          sha256sum -c SHA256SUMS
+      - name: Print the version
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          reported=$(./protobase-changes-linux-amd64 --version)
+          if [ "$reported" != "$VERSION" ]; then
+            echo "protobase-changes reported version $reported, not $VERSION" >&2
+            exit 1
+          fi
+      - name: Open the SQLite store without CGO
+        env:
+          CGO_ENABLED: "0"
+        run: go test ./internal/store/

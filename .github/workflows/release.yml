@@ -1,0 +1,80 @@
+# Pushing a tag v1.2.3 creates the GitHub release v1.2.3 with protobase-changes for every platform and SHA256SUMS
+# attached (scripts/build-release.sh); a tag with a prerelease part, such as v1.3.0-rc.1, makes a prerelease.
+# Running it by hand on main with a version creates that tag at main's head first (scripts/create-release-tag.sh),
+# then releases it: a tag the workflow's own token creates starts no other workflow.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The new tag to release, such as v1.2.3.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Refuse a branch other than main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Releases are cut from main, not $GITHUB_REF" >&2
+          exit 1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Create the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.version }}
+        run: scripts/create-release-tag.sh "$TAG" "$GITHUB_SHA"
+
+  release:
+    needs: tag
+    # A tag push skips the tag job; a dispatch releases only once it created the tag.
+    if: ${{ !cancelled() && (needs.tag.result == 'success' || needs.tag.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Build the assets
+        env:
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: scripts/build-release.sh "${TAG#v}" "$RUNNER_TEMP/release"
+      - name: Check the checksums
+        working-directory: ${{ runner.temp }}/release
+        run: sha256sum -c SHA256SUMS
+      - name: Print the version
+        working-directory: ${{ runner.temp }}/release
+        env:
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: |
+          reported=$(./protobase-changes-linux-amd64 --version)
+          if [ "$reported" != "${TAG#v}" ]; then
+            echo "protobase-changes reported version $reported, not ${TAG#v}" >&2
+            exit 1
+          fi
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: |
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes \
+            "${prerelease[@]}" "$RUNNER_TEMP"/release/*
