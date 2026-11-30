@@ -489,12 +489,12 @@ Each release `vX.Y.Z` carries `protobase-changes-<GOOS>-<GOARCH>` (`.exe` on Win
 
 ```sh
 base=https://github.com/PrototeamHQ/protobase-changes/releases/download/v0.1.0
-curl -fL -O "$base/protobase-changes-linux-amd64" -O "$base/SHA256SUMS"
-sha256sum -c --ignore-missing SHA256SUMS
-chmod +x protobase-changes-linux-amd64 && ./protobase-changes-linux-amd64 --version   # 0.1.0
+curl -fL -O "$base/protobase-changes-linux-amd64" -O "$base/SHA256SUMS" &&
+  sha256sum -c --ignore-missing SHA256SUMS &&
+  chmod +x protobase-changes-linux-amd64 && ./protobase-changes-linux-amd64 --version   # 0.1.0
 ```
 
-To cut one, run the release workflow by hand on `main` with the version, such as `gh workflow run release.yml --ref main -f version=v0.2.0`, or push the tag from `main`. Run by hand, it refuses a version that is not `vX.Y.Z` or whose tag exists, and tags `main`'s head. A tag with a prerelease part, such as `v0.2.0-rc.1`, makes a prerelease. Pull requests run the same build and checks with `scripts/build-release.sh`, publishing nothing.
+To cut one, run the release workflow by hand on `main` with the version, such as `gh workflow run release.yml --ref main -f version=v0.2.0`, or push the tag from `main`. The version is `vX.Y.Z`, or `vX.Y.Z` with a prerelease part such as `v0.2.0-rc.1`, which makes a prerelease. Run by hand, it refuses any other version or one whose tag exists, and tags `main`'s head. Pull requests run the same build and checks with `scripts/build-release.sh`, publishing nothing.
 
 ## License
 
