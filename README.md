@@ -125,7 +125,7 @@ Some rules need a subquery, such as "channels I belong to". The app turns the su
 protobase-changes --config changes.json
 ```
 
-- **Download:** one binary or container image per GitHub release, like the relay.
+- **Download:** each GitHub release carries a binary for Linux, macOS and Windows, as [Releases](#releases) says. <gap>A release cannot ship a container image because an image build is not implemented.</gap>
 - **State:** destination cursors go in a `changes` schema in your app's database, or in a SQLite file.
 - **Updates:** `protobase-changes --config changes.json --migrate` applies the schema of each app database, its [revocations](#revocation) table, and of each store, then exits. Run it at each update, before the new version starts; it applies what is missing in one transaction for each app database and one for each store, also when they share a database. A failure leaves what that transaction would have changed as it was, while what an earlier transaction applied stays. Startup never migrates: an app whose database or store is behind serves or delivers nothing until it is migrated, and the other apps run.
 - **Archive:** any S3-compatible bucket or a local directory.
@@ -482,6 +482,19 @@ An outage that outlasts that WAL limit invalidates the slot. The service then dr
 Once a slot is created again, its stream starts there: every older cursor gets `410` and resyncs, and every destination becomes `gone`. A stream open at the time ends at once, and its reconnect gets the `410`. The new slot starts past every position the old one gave, so its start alone tells old cursors from new ones.
 
 With an archive, the service confirms its place once the archive holds the WAL. Without one, consumers resume only from the in-memory tail and destinations keep their cursors in the store, so the service confirms where the tail starts. Once the stream has passed a step of WAL beyond the last such move, it moves its head there, such as past the WAL other databases on the server write while the app is idle, and confirms it once every destination that delivers has stored it as its cursor. The step is a WAL segment or half of `max_slot_wal_keep_size`, whichever is smaller, read when the service starts following the app, so a slot that keeps up stays valid under a finite limit. A destination that is paused, retrying a batch or behind holds back no confirm; after a restart it is `gone` once the slot passed its stored cursor. <gap>A consumer's cursor from before the head moved cannot resume after a restart because replay from older than the in-memory tail is not implemented.</gap> <gap>A lowered max_slot_wal_keep_size cannot take effect before the service starts again because reading the setting while it runs is not implemented.</gap>
+
+## Releases
+
+Each release `vX.Y.Z` carries `protobase-changes-<GOOS>-<GOARCH>` (`.exe` on Windows) for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64 and windows/amd64, built without CGO, plus `SHA256SUMS` in `sha256sum` format:
+
+```sh
+base=https://github.com/PrototeamHQ/protobase-changes/releases/download/v0.1.0
+curl -fL -O "$base/protobase-changes-linux-amd64" -O "$base/SHA256SUMS" &&
+  sha256sum -c --ignore-missing SHA256SUMS &&
+  chmod +x protobase-changes-linux-amd64 && ./protobase-changes-linux-amd64 --version   # 0.1.0
+```
+
+To cut one, run the release workflow by hand on `main` with the version, such as `gh workflow run release.yml --ref main -f version=v0.2.0`, or push the tag from `main`. The version is `vX.Y.Z`, or `vX.Y.Z` with a prerelease part such as `v0.2.0-rc.1`, which makes a prerelease. Run by hand, it refuses any other version or one whose tag exists, and tags `main`'s head. Pull requests run the same build and checks with `scripts/build-release.sh`, publishing nothing.
 
 ## License
 
