@@ -1,5 +1,6 @@
 # Merges a pull request with the auto-merge-approvals label through the shared workflow in protobase-community/.github,
-# which holds the rules (.github/auto-merge-approvals/decision.ts there). A merge starts no other workflow.
+# which holds the rules (.github/auto-merge-approvals/decision.ts there). A merge with GITHUB_TOKEN starts no workflow,
+# so it then starts ci.yml with workflow_dispatch.
 name: auto-merge-approvals
 
 on:
@@ -25,9 +26,9 @@ permissions: {}
 
 jobs:
   merge:
-    # Merging and deleting the branch take contents: write.
+    # Merging and deleting the branch take contents: write, and starting ci.yml takes actions: write.
     permissions:
-      actions: read
+      actions: write
       checks: read
       contents: write
       pull-requests: write
@@ -35,3 +36,5 @@ jobs:
     # Adding another label runs nothing.
     if: github.event.action != 'labeled' || github.event.label.name == 'auto-merge-approvals'
     uses: protobase-community/.github/.github/workflows/auto-merge-approvals.yml@main # zizmor: ignore[unpinned-uses] main is the reviewed version
+    with:
+      dispatch-after-merge: ci.yml
