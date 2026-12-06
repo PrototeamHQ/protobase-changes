@@ -1,6 +1,6 @@
 # Merges a pull request with the auto-merge-approvals label through the shared workflow in protobase-community/.github,
 # which holds the rules (.github/auto-merge-approvals/decision.ts there). A merge with GITHUB_TOKEN starts no workflow,
-# so it then starts ci.yml with workflow_dispatch.
+# so it then starts release.yml with workflow_dispatch, which runs the checks on main and releases.
 name: auto-merge-approvals
 
 on:
@@ -15,7 +15,7 @@ on:
   # coderabbit-follow-up writes its verdict and dismisses with GITHUB_TOKEN, which starts no workflow, so its run's end
   # is what tries again.
   workflow_run:
-    workflows: [ci, coderabbit-follow-up]
+    workflows: [ci, coderabbit-follow-up, pr-title]
     types: [completed]
   # Another app's check suite or commit status that finishes tries again too, as its completion starts no workflow_run.
   check_suite:
@@ -26,7 +26,7 @@ permissions: {}
 
 jobs:
   merge:
-    # Merging and deleting the branch take contents: write, and starting ci.yml takes actions: write.
+    # Merging and deleting the branch take contents: write, and starting release.yml takes actions: write.
     permissions:
       actions: write
       checks: read
@@ -37,4 +37,4 @@ jobs:
     if: github.event.action != 'labeled' || github.event.label.name == 'auto-merge-approvals'
     uses: protobase-community/.github/.github/workflows/auto-merge-approvals.yml@main # zizmor: ignore[unpinned-uses] main is the reviewed version
     with:
-      dispatch-after-merge: ci.yml
+      dispatch-after-merge: release.yml

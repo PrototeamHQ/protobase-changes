@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Creates the release tag <tag> at commit <sha> in $GITHUB_REPOSITORY with gh, as the release workflow does when it
-# is started by hand:
+# Creates the release tag <tag> at commit <sha> in $GITHUB_REPOSITORY with gh, as the release workflow does for each
+# release it computes:
 #   scripts/create-release-tag.sh <tag> <sha>
 # Refuses a tag that is not vX.Y.Z, optionally with a prerelease part such as v1.3.0-rc.1, and a tag that exists.
 set -euo pipefail

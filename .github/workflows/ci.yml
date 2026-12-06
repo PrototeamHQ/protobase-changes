@@ -2,9 +2,8 @@ name: ci
 
 on:
   pull_request:
-  push:
-    branches: [main]
-  # auto-merge-approvals starts it after each merge, as a merge with GITHUB_TOKEN starts no workflow.
+  # The release workflow runs these checks on every push to main before it releases.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -20,6 +19,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+      # The release workflow's next-version computation.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - run: npm ci --prefix scripts/release
+      - run: node --test scripts/release/*.test.mjs
       - name: Start Postgres
         run: |
           docker run -d --name postgres -e POSTGRES_PASSWORD=test -p 127.0.0.1:5432:5432 postgres:18 -c wal_level=logical

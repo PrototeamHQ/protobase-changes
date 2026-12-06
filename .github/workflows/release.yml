@@ -1,28 +1,44 @@
-# Pushing a tag v1.2.3 creates the GitHub release v1.2.3 with protobase-changes for every platform and SHA256SUMS
-# attached (scripts/build-release.sh); a tag with a prerelease part, such as v1.3.0-rc.1, makes a prerelease.
-# Running it by hand on main with a version creates that tag at main's head first (scripts/create-release-tag.sh),
-# then releases it: a tag the workflow's own token creates starts no other workflow.
+# Every push to main is released when it holds a fix, feature or breaking change since the last release tag: once the
+# checks (ci.yml) pass, scripts/release/main.mjs computes the next tag vx.y.z from the Conventional Commits, the first
+# being v0.1.0 and below 1.0 a breaking change bumping the minor and anything else the patch,
+# scripts/create-release-tag.sh creates it at the pushed commit, and the GitHub release gets protobase-changes for every
+# platform and SHA256SUMS attached (scripts/build-release.sh). A push made with GITHUB_TOKEN, such as an auto-merge,
+# starts no workflow, so auto-merge-approvals starts this one after each merge; run by hand without a tag, it does the
+# same. Run by hand with an existing tag, it publishes that tag's release again, refusing one that is published
+# already. Pushing a tag v1.2.3 releases it too; a tag with a prerelease part, such as v1.3.0-rc.1, makes a prerelease.
 name: release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      version:
-        description: The new tag to release, such as v1.2.3.
-        required: true
-        type: string
+      tag:
+        description: An existing release tag to publish again, such as v1.2.3. Empty releases main's head, as a push to main does.
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
+  check:
+    if: github.ref_type == 'branch' && !inputs.tag
+    uses: ./.github/workflows/ci.yml
+
+  # One run at a time creates a tag, in the order the runs began to wait, so each reads the tags after the older run
+  # created its own, and queue: max keeps every run waiting instead of cancelling all but the newest.
   tag:
-    if: github.event_name == 'workflow_dispatch'
+    needs: check
+    concurrency:
+      group: release-tag
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.create.outputs.tag }}
     steps:
       - name: Refuse a branch other than main
         if: github.ref != 'refs/heads/main'
@@ -31,38 +47,57 @@ jobs:
           exit 1
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # Only checked commits are released: when main moved on, the run of the newer push releases it all.
+      - name: Check that main is still the checked commit
+        id: head
+        run: |
+          if [ "$(git ls-remote origin refs/heads/main | cut -f 1)" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: steps.head.outputs.current == 'true'
+        with:
+          node-version: 24
+      - if: steps.head.outputs.current == 'true'
+        run: npm ci --prefix scripts/release
+      # The script prints nothing when there is nothing to release.
       - name: Create the tag
+        id: create
+        if: steps.head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.version }}
-        run: scripts/create-release-tag.sh "$TAG" "$GITHUB_SHA"
+        run: |
+          tag=$(node scripts/release/main.mjs)
+          if [ -z "$tag" ]; then exit 0; fi
+          scripts/create-release-tag.sh "$tag" "$GITHUB_SHA"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   release:
     needs: tag
-    # A tag push skips the tag job; a dispatch releases only once it created the tag.
-    if: ${{ !cancelled() && (needs.tag.result == 'success' || needs.tag.result == 'skipped') }}
+    # A pushed tag or a run by hand with a tag skips the tag job; a push to main releases only the tag it created.
+    if: ${{ !cancelled() && (needs.tag.outputs.tag || inputs.tag || github.ref_type == 'tag') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.tag.outputs.tag || inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
       - name: Build the assets
-        env:
-          TAG: ${{ inputs.version || github.ref_name }}
         run: scripts/build-release.sh "${TAG#v}" "$RUNNER_TEMP/release"
       - name: Check the checksums
         working-directory: ${{ runner.temp }}/release
         run: sha256sum -c SHA256SUMS
       - name: Print the version
         working-directory: ${{ runner.temp }}/release
-        env:
-          TAG: ${{ inputs.version || github.ref_name }}
         run: |
           reported=$(./protobase-changes-linux-amd64 --version)
           if [ "$reported" != "${TAG#v}" ]; then
@@ -72,7 +107,6 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.version || github.ref_name }}
         run: |
           prerelease=()
           case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
