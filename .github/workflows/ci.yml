@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # auto-merge-approvals starts it after each merge, as a merge with GITHUB_TOKEN starts no workflow.
+  workflow_dispatch:
 
 permissions:
   contents: read
