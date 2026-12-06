@@ -1,3 +1,4 @@
 /protobase-changes
 *.test
 *.out
+node_modules/

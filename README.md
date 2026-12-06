@@ -494,7 +494,12 @@ curl -fL -O "$base/protobase-changes-linux-amd64" -O "$base/SHA256SUMS" &&
   chmod +x protobase-changes-linux-amd64 && ./protobase-changes-linux-amd64 --version   # 0.1.0
 ```
 
-To cut one, run the release workflow by hand on `main` with the version, such as `gh workflow run release.yml --ref main -f version=v0.2.0`, or push the tag from `main`. The version is `vX.Y.Z`, or `vX.Y.Z` with a prerelease part such as `v0.2.0-rc.1`, which makes a prerelease. Run by hand, it refuses any other version or one whose tag exists, and tags `main`'s head. Pull requests run the same build and checks with `scripts/build-release.sh`, publishing nothing.
+Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org), such as `fix: ...`, `feat: ...` or `feat!: ...` for a breaking change, as `.github/workflows/pr-title.yml` checks: a pull request lands squash-merged under its title, and every push to `main` that holds a fix, feature or breaking change since the last release is released by `.github/workflows/release.yml`. Once the checks pass, it computes the next version from those commits with `scripts/release/main.mjs` (the first release is `v0.1.0`; below 1.0 a breaking change bumps the minor and anything else the patch), tags the pushed commit and creates the release. Run by hand on `main` without a tag, it releases `main`'s head the same way; with an existing tag, such as `gh workflow run release.yml --ref main -f tag=v0.2.0`, it publishes that tag's release again, refusing one already published. Pushing a tag `vX.Y.Z` from `main` releases it too, and a prerelease part such as `v0.2.0-rc.1` makes a prerelease. Pull requests run the same build and checks with `scripts/build-release.sh`, publishing nothing.
+
+```sh
+npm ci --prefix scripts/release
+node scripts/release/main.mjs && node --test scripts/release/*.test.mjs   # the next version, and the script's tests
+```
 
 ## License
 
