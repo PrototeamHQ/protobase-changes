@@ -19,12 +19,13 @@ export const releaseVersion = (tag) => {
 }
 
 // The version after `lastVersion`, or firstVersion without one, from the commit messages since that release, newest
-// first, squash items included (./squash-items.mjs); undefined without a fix, feature or breaking change. Below 1.0 a
-// breaking change bumps the minor and anything else the patch.
-export const nextVersion = (lastVersion, messages) => {
+// first, squash items included unless a message of `released`, those up to that release, lists them already
+// (./squash-items.mjs); undefined without a fix, feature or breaking change. Below 1.0 a breaking change bumps the
+// minor and anything else the patch.
+export const nextVersion = (lastVersion, messages, released = []) => {
   const preset = createPreset({ types, preMajor: lastVersion === undefined || semver.lt(lastVersion, '1.0.0') })
   const parser = new CommitParser(preset.parser)
-  const bump = preset.whatBump(withSquashItems(messages).map((message) => parser.parse(message)))
+  const bump = preset.whatBump(withSquashItems(messages, released).map((message) => parser.parse(message)))
   if (!bump) return
   if (!lastVersion) return firstVersion
   return semver.inc(lastVersion, releaseTypes[bump.level])

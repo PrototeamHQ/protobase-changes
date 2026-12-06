@@ -23,10 +23,13 @@ if (releasedAs) {
   process.exit(0)
 }
 
+const messagesOf = (range) => git('log', '-z', '--format=%B', range).split('\0').filter((message) => message.trim() !== '')
+
+// The commits up to the last release only tell which squash items it released already.
 const lastTag = releaseTags('--merged', 'HEAD')[0]
-const range = lastTag ? `${lastTag}..HEAD` : 'HEAD'
-const messages = git('log', '-z', '--format=%B', range).split('\0').filter((message) => message.trim() !== '')
-const version = nextVersion(lastTag && releaseVersion(lastTag), messages)
+const messages = messagesOf(lastTag ? `${lastTag}..HEAD` : 'HEAD')
+const released = lastTag ? messagesOf(lastTag) : []
+const version = nextVersion(lastTag && releaseVersion(lastTag), messages, released)
 if (!version) {
   console.error(`Nothing to release: no fix, feature or breaking change since ${lastTag ?? 'the first commit'}`)
   process.exit(0)

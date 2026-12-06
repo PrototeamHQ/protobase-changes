@@ -24,3 +24,21 @@ test('an item an older message lists already is left out', () => {
     'fix: shared',
   ])
 })
+
+test('a body bullet that is no header stays in the body of its commit', () => {
+  const message = 'feat: change the API (#5)\n\n* the old call is gone\n\n* BREAKING CHANGE: removes it\n\nBREAKING CHANGE: removes it'
+  assert.deepEqual(squashItems(message), { commit: message, items: [] })
+})
+
+test('an item starts only after a blank line', () => {
+  const message = 'chore: land (#6)\n\n* feat: a\n* fix: listed in its body'
+  assert.deepEqual(squashItems(message).items, ['feat: a\n* fix: listed in its body'])
+})
+
+test('an item an earlier release lists already is left out', () => {
+  const released = ['chore: first (#7)\n\n* feat!: shared']
+  assert.deepEqual(withSquashItems(['chore: second (#8)\n\n* feat!: shared\n\n* docs: explain'], released), [
+    'chore: second (#8)',
+    'docs: explain',
+  ])
+})

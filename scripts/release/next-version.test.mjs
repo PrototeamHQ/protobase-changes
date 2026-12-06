@@ -36,3 +36,12 @@ test('a squash item counts as a commit of its own', () => {
 test('the first release is 0.1.0', () => {
   assert.equal(nextVersion(undefined, ['feat!: a']), '0.1.0')
 })
+
+test('a breaking change an earlier release carried bumps nothing again', () => {
+  const released = ['chore: first (#1)\n\n* feat!: shared']
+  assert.equal(nextVersion('0.3.0', ['chore: second (#2)\n\n* feat!: shared\n\n* docs: explain'], released), undefined)
+})
+
+test("a commit's breaking change footer stays with it under a body bullet", () => {
+  assert.equal(nextVersion('0.2.0', ['feat: a (#1)\n\n* the old call is gone\n\nBREAKING CHANGE: b']), '0.3.0')
+})

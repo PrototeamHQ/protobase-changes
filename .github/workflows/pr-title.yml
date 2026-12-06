@@ -4,7 +4,9 @@ name: pr-title
 # under that commit's subject with it added (the repository's COMMIT_OR_PR_TITLE setting), with a body that lists each
 # commit's message as a "* " item, or, with a single commit, its body (COMMIT_MESSAGES). The release workflow computes
 # each version from those messages, so the message that would land is composed and linted here, with
-# scripts/release/commitlint.config.mjs, and again whenever the title is edited, which runs no other check.
+# scripts/release/commitlint.config.mjs, and again whenever the title is edited, which runs no other check. The release
+# reads each "* " item of the body as a commit of its own, so a commit whose body has a line that would start one is
+# refused first (scripts/release/check-commit.mjs).
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
@@ -32,6 +34,9 @@ jobs:
           COMMITS: ${{ github.event.pull_request.commits }}
         run: |
           commitlint() { scripts/release/node_modules/.bin/commitlint --config scripts/release/commitlint.config.mjs --verbose; }
+          for commit in $(git rev-list --reverse HEAD^1..HEAD^2); do
+            git log -1 --format=%B "$commit" | node scripts/release/check-commit.mjs "$commit"
+          done
           if [ "$COMMITS" = 1 ]; then
             git log -1 --format=%B HEAD^2 | sed "1s/\$/ (#$NUMBER)/" | commitlint
             exit
