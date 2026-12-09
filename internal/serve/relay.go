@@ -1,7 +1,6 @@
 package serve
 
 import (
-	"crypto/subtle"
 	"maps"
 	"net/http"
 	"slices"
@@ -17,15 +16,21 @@ import (
 
 // relay serves the relay's connection, for the apps its key covers. A
 // request whose key covers no app is refused before the handshake. The
-// connection counts as one of each covered app's connections.
+// connection counts as one of each covered app's connections, and ends once
+// the apps its key covers change.
 func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
-	covered := s.relayFeeds(r)
-	if len(covered) == 0 {
+	var conn *relayConn
+	ctx := r.Context()
+	if key, ok := bearerKey(r); ok {
+		conn, ctx = s.openRelay(ctx, key)
+	}
+	if conn == nil {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "invalid relay key", http.StatusUnauthorized)
 		return
 	}
-	release, ok := s.acquireAll(covered)
+	defer s.closeRelay(conn)
+	release, ok := acquireAll(conn.covered)
 	if !ok {
 		fail(w, errTooManyConnections)
 		return
@@ -37,43 +42,35 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.CloseNow()
-	relay.Serve(r.Context(), c, covered, s.now)
+	feeds := map[string]*feed.Feed{}
+	for name, a := range conn.covered {
+		feeds[name] = a.feed
+	}
+	relay.Serve(ctx, c, feeds, s.now)
 }
 
-// relayFeeds returns the feeds of the apps that list the request's bearer
-// key among their relay keys.
-func (s *Server) relayFeeds(r *http.Request) map[string]*feed.Feed {
+// bearerKey returns the request's bearer key.
+func bearerKey(r *http.Request) ([]byte, bool) {
 	scheme, raw, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return nil
+		return nil, false
 	}
 	key, err := keys.Parse([]byte(raw))
-	if err != nil {
-		return nil
-	}
-	covered := map[string]*feed.Feed{}
-	for name, f := range s.feeds {
-		for _, k := range f.RelayKeys {
-			if subtle.ConstantTimeCompare(k, key) == 1 {
-				covered[name] = f
-			}
-		}
-	}
-	return covered
+	return key, err == nil
 }
 
-// acquireAll takes a connection of each app of feeds that has a quota.
-// ok is false, and nothing is taken, when one of them has none left.
-func (s *Server) acquireAll(feeds map[string]*feed.Feed) (release func(), ok bool) {
+// acquireAll takes a connection of each app that has a quota. ok is false,
+// and nothing is taken, when one of them has none left.
+func acquireAll(apps map[string]*app) (release func(), ok bool) {
 	var taken []*semaphore.Weighted
 	release = func() {
 		for _, open := range taken {
 			open.Release(1)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(feeds)) {
-		open, limited := s.connections[name]
-		if !limited {
+	for _, name := range slices.Sorted(maps.Keys(apps)) {
+		open := apps[name].connections
+		if open == nil {
 			continue
 		}
 		if !open.TryAcquire(1) {

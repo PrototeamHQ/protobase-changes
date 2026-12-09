@@ -13,9 +13,6 @@ import (
 	"syscall"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/config"
-	"github.com/PrototeamHQ/protobase-changes/internal/destination"
-	"github.com/PrototeamHQ/protobase-changes/internal/feed"
-	"github.com/PrototeamHQ/protobase-changes/internal/serve"
 )
 
 // version is set at release builds with -ldflags "-X main.version=<version>".
@@ -43,55 +40,66 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if *configPath == "" {
 		return errors.New("--config is required")
 	}
-	f, err := os.Open(*configPath)
-	if err != nil {
-		return err
-	}
-	cfg, err := config.Parse(f)
-	f.Close()
+	read := func() (config.Config, error) { return readConfig(*configPath) }
+	cfg, err := read()
 	if err != nil {
 		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ss, err := stores(cfg)
-	if err != nil {
-		return err
-	}
-	defer closeStores(ss)
 	if *runMigrate {
+		ss, err := stores(cfg)
+		if err != nil {
+			return err
+		}
+		defer closeStores(ss)
 		return migrate(ctx, cfg, ss)
 	}
 
+	hangups := make(chan os.Signal, 1)
+	signal.Notify(hangups, syscall.SIGHUP)
+	defer signal.Stop(hangups)
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
-	fs, err := feeds(cfg, log)
-	if err != nil {
-		return err
-	}
-	hs := hubs(cfg, fs, ss, log)
-	err = serveAndFollow(ctx, cfg, fs, hs, log)
+	err = serveAndFollow(ctx, cfg, hangups, read, log)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
 }
 
-// serveAndFollow runs the readers, the destinations and the endpoints until
-// ctx ends or the endpoints fail, which stops the others. Readers and
-// destinations run again on their own after a failure.
-func serveAndFollow(ctx context.Context, cfg config.Config, fs map[string]*feed.Feed, hs map[string]*destination.Hub, log *slog.Logger) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	errs := make(chan error, 3)
-	go func() { errs <- follow(ctx, cfg, fs, hs, log) }()
-	go func() { errs <- deliver(ctx, hs, log) }()
-	go func() { errs <- listen(ctx, cfg.Listen, serve.New(fs, hs).Handler()) }()
-	first := <-errs
-	cancel()
-	<-errs
-	<-errs
-	return first
+func readConfig(path string) (config.Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return config.Config{}, err
+	}
+	defer f.Close()
+	return config.Parse(f)
+}
+
+// serveAndFollow runs the apps of cfg and serves them until ctx ends, an
+// archiver fails or the endpoints fail. On each reload it switches to the
+// config read returns, and keeps running as it was when that one is invalid.
+func serveAndFollow(ctx context.Context, cfg config.Config, reloads <-chan os.Signal, read func() (config.Config, error), log *slog.Logger) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	f := newFleet(cfg.Listen, log, cancel)
+	defer f.stop()
+	if err := f.apply(ctx, cfg); err != nil {
+		return err
+	}
+	listened := make(chan error, 1)
+	go func() { listened <- listen(ctx, cfg.Listen, f.server.Handler()) }()
+	for {
+		select {
+		case err := <-listened:
+			// The endpoints failed, or ctx ended and they stopped.
+			cancel(err)
+			return context.Cause(ctx)
+		case <-reloads:
+			f.reload(ctx, read)
+		}
+	}
 }
 
 func printVersion(w io.Writer) error {
