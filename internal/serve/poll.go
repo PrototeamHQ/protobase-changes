@@ -16,7 +16,10 @@ const batchContentType = "application/cloudevents-batch+json"
 func (s *Server) poll(w http.ResponseWriter, r *http.Request, st *stream.Stream) {
 	events, err := st.Next(r.Context(), s.pollTimeout, batch)
 	if r.Context().Err() != nil {
-		// The consumer left; nobody reads an answer.
+		if cause := ended(r.Context()); cause != nil {
+			fail(w, cause)
+		}
+		// Otherwise the consumer left; nobody reads an answer.
 		return
 	}
 	if err != nil {

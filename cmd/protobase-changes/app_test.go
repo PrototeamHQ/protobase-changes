@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/config"
+	"github.com/PrototeamHQ/protobase-changes/internal/destination"
 	"github.com/PrototeamHQ/protobase-changes/internal/keys"
 	"github.com/PrototeamHQ/protobase-changes/internal/store"
 )
@@ -46,35 +46,32 @@ func TestAnUnmigratedStoreHoldsBackOnlyItsHub(t *testing.T) {
 	ctx := context.Background()
 	_, cfg := sqliteConfig(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	fs, err := feeds(cfg, log)
+	a, err := load(cfg.Apps[0], log)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	ss, err := stores(cfg)
-	if err != nil {
+	if err := a.open(ctx, log); err != nil {
 		t.Fatal(err)
 	}
-	hs := hubs(cfg, fs, ss, log)
-	if err := hs["shop"].Run(ctx); !errors.Is(err, store.ErrSchema) {
+	defer a.close()
+	if err := a.hub.Run(ctx); !errors.Is(err, store.ErrSchema) {
 		t.Fatalf("ran on a store without its schema: %v", err)
 	}
-	defer closeStores(ss)
 
 	// This test is about the hub: it migrates only the store. The command's
 	// --migrate path migrates each app's Postgres database first, which these
 	// unit tests have none of, so tests/migrate_test.go (TestMigrateFlag)
 	// runs the built command with --migrate against real Postgres instead.
-	if err := migrateStores(ctx, ss); err != nil {
+	if err := migrateStores(ctx, map[string]*store.SQL{"shop": a.store}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	hs = hubs(cfg, fs, ss, log)
+	a.hub = destination.NewHub(a.feed, a.store, &destination.Sender{}, log)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- hs["shop"].Run(runCtx) }()
+	go func() { done <- a.hub.Run(runCtx) }()
 	select {
-	case <-hs["shop"].Ready():
+	case <-a.hub.Ready():
 	case err := <-done:
 		t.Fatalf("run after migrate ended before it loaded: %v", err)
 	case <-time.After(5 * time.Second):
@@ -84,22 +81,4 @@ func TestAnUnmigratedStoreHoldsBackOnlyItsHub(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("run after migrate: %v", err)
 	}
-}
-
-func TestDeliverWithoutHubsRunsUntilCancelled(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() { done <- deliver(ctx, nil, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
-		synctest.Wait()
-		select {
-		case err := <-done:
-			t.Fatalf("returned %v before the context ended", err)
-		default:
-		}
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("returned %v, want context.Canceled", err)
-		}
-	})
 }

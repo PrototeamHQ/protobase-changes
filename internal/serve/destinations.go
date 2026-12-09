@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"net/http"
@@ -25,11 +26,13 @@ var (
 // in the body: the app holds the definitions and puts them whenever they
 // change, such as at each deploy.
 func (s *Server) putDestinations(w http.ResponseWriter, r *http.Request) {
-	hub, err := s.hub(r)
+	a, err := s.hubApp(r)
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	r, done := within(r, a)
+	defer done()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxSetToken+1))
 	if err != nil {
 		fail(w, errBody)
@@ -39,8 +42,8 @@ func (s *Server) putDestinations(w http.ResponseWriter, r *http.Request) {
 		fail(w, errTooLarge)
 		return
 	}
-	if err := hub.Put(r.Context(), strings.TrimSpace(string(body))); err != nil {
-		fail(w, err)
+	if err := a.hub.Put(r.Context(), strings.TrimSpace(string(body))); err != nil {
+		fail(w, cmp.Or(ended(r.Context()), err))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -48,12 +51,12 @@ func (s *Server) putDestinations(w http.ResponseWriter, r *http.Request) {
 
 // resume wakes a paused or gone destination with a bearer token that names it.
 func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
-	hub, err := s.hub(r)
+	a, err := s.hubApp(r)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	f := s.feeds[r.PathValue(AppParam)]
+	f := a.feed
 	scheme, raw, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
 		fail(w, destination.ErrInvalidToken)
@@ -68,21 +71,21 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
 		fail(w, destination.ErrInvalidToken)
 		return
 	}
-	if err := hub.Resume(name); err != nil {
+	if err := a.hub.Resume(name); err != nil {
 		fail(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) hub(r *http.Request) (*destination.Hub, error) {
-	app := r.PathValue(AppParam)
-	if _, ok := s.feeds[app]; !ok {
+// hubApp returns the app the request's path names when it keeps destinations.
+func (s *Server) hubApp(r *http.Request) (*app, error) {
+	a, ok := s.app(r)
+	if !ok {
 		return nil, errUnknownApp
 	}
-	hub, ok := s.hubs[app]
-	if !ok {
+	if a.hub == nil {
 		return nil, errNoStore
 	}
-	return hub, nil
+	return a, nil
 }

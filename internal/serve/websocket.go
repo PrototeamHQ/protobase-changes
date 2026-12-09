@@ -25,10 +25,19 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request, st *stream.St
 		return
 	}
 	defer c.CloseNow()
-	ctx := c.CloseRead(r.Context())
+	// Reading under r's context would drop the connection the moment it
+	// ends, before the close frame that says why is sent; CloseNow above ends
+	// the read instead.
+	read := c.CloseRead(context.Background())
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	defer context.AfterFunc(read, func() { cancel(context.Canceled) })()
 
 	for {
 		events, err := st.Next(ctx, s.keepalive, batch)
+		if cause := ended(ctx); cause != nil {
+			err = cause
+		}
 		if err != nil {
 			code, reason := closeStatus(err)
 			c.Close(code, reason)
@@ -58,6 +67,10 @@ func closeStatus(err error) (websocket.StatusCode, string) {
 		return websocket.StatusPolicyViolation, "the token expired"
 	case errors.Is(err, stream.ErrRevoked):
 		return websocket.StatusPolicyViolation, "the session was revoked"
+	case errors.Is(err, errRemoved):
+		return websocket.StatusGoingAway, "the app is no longer served"
+	case errors.Is(err, errRestarted):
+		return websocket.StatusServiceRestart, "the app's stream restarted"
 	case errors.Is(err, context.Canceled):
 		return websocket.StatusGoingAway, "closing"
 	}

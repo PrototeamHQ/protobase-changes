@@ -6,9 +6,8 @@ package serve
 import (
 	"net/http"
 	"strings"
+	"sync"
 	"time"
-
-	"golang.org/x/sync/semaphore"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/destination"
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
@@ -29,30 +28,24 @@ const (
 )
 
 // Server serves the feeds of the apps it follows, by app name, and takes
-// the destinations of those that keep them.
+// the destinations of those that keep them. Set changes those apps while
+// it serves.
 type Server struct {
-	feeds map[string]*feed.Feed
-	hubs  map[string]*destination.Hub
-	// connections holds the open consumers of each app with a connections quota.
-	connections map[string]*semaphore.Weighted
-	now         func() time.Time
+	now func() time.Time
 	// keepalive and pollTimeout are fields so tests can shorten them.
 	keepalive   time.Duration
 	pollTimeout time.Duration
+
+	mu     sync.Mutex
+	apps   map[string]*app
+	relays map[*relayConn]struct{}
 }
 
 // New serves the feeds, and the destinations of the apps that have a hub.
 func New(feeds map[string]*feed.Feed, hubs map[string]*destination.Hub) *Server {
-	connections := map[string]*semaphore.Weighted{}
-	for name, f := range feeds {
-		if quota := f.App.Quotas.Connections; quota != nil {
-			connections[name] = semaphore.NewWeighted(int64(*quota))
-		}
-	}
-	return &Server{
-		feeds: feeds, hubs: hubs, connections: connections,
-		now: time.Now, keepalive: keepalive, pollTimeout: pollTimeout,
-	}
+	s := &Server{now: time.Now, keepalive: keepalive, pollTimeout: pollTimeout, relays: map[*relayConn]struct{}{}}
+	s.Set(feeds, hubs)
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -67,22 +60,25 @@ func (s *Server) Handler() http.Handler {
 // changes opens the consumer's stream, then serves it over the transport the
 // request asks for.
 func (s *Server) changes(w http.ResponseWriter, r *http.Request) {
-	f, ok := s.feeds[r.PathValue(AppParam)]
+	a, ok := s.app(r)
 	if !ok {
 		fail(w, errUnknownApp)
 		return
 	}
+	r, done := within(r, a)
+	defer done()
+	f := a.feed
 	tok, err := s.token(r, f)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	if open, ok := s.connections[r.PathValue(AppParam)]; ok {
-		if !open.TryAcquire(1) {
+	if a.connections != nil {
+		if !a.connections.TryAcquire(1) {
 			fail(w, errTooManyConnections)
 			return
 		}
-		defer open.Release(1)
+		defer a.connections.Release(1)
 	}
 
 	websocket := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")

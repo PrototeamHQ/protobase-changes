@@ -175,6 +175,16 @@ The config lists every app database to follow; unknown fields stop startup.
 
 One process follows every app its config lists, each with its own replication connection, slot, feed and destination workers, and nothing on one app's path is shared with another. An app whose database or store fails holds back only itself: it reads or delivers again after a wait of a second, doubling up to a minute, and back to a second once it ran a minute, while the other apps go on. Startup still stops on an invalid config or an unreadable key file. An app whose store is behind or cannot be reached at startup delivers nothing until it is migrated or reachable, while the other apps run; until its destinations have loaded, puts and resumes of them get `503`.
 
+**Reloading:** on `SIGHUP` the process reads its config file again and switches to its apps without a restart. The endpoints serve the new set of apps at once:
+
+- A new app starts, as at startup.
+- A removed app stops, as at shutdown: its slot stays, never dropped. Its open streams end, a long poll gets `404` and a WebSocket closes with `1001`, and new requests get `404`.
+- A changed app, one whose entry differs or whose key files hold other keys, restarts on its own, as on a restart of the process: its open streams end, a long poll gets `503` and a WebSocket closes with `1012`, and its consumers resume from their cursors.
+- Every other app goes on untouched, its open streams included.
+- `listen` cannot change on reload: that takes a restart.
+
+A config that is invalid, changes `listen`, names a key file that cannot be read or a catalog that cannot be opened changes nothing: the running config keeps running and the error is logged. The relay's connections whose key covers other apps after a reload close, and the relay connects again to the apps it covers now.
+
 ### Archive
 
 Every change becomes one row of an Iceberg table per Postgres table, committed through the app's own Iceberg catalog:

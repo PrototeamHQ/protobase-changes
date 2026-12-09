@@ -39,3 +39,26 @@ func migrateStores(ctx context.Context, ss map[string]*store.SQL) error {
 	}
 	return nil
 }
+
+// stores opens the store of each app that keeps one, keyed by app name.
+func stores(cfg config.Config) (map[string]*store.SQL, error) {
+	out := map[string]*store.SQL{}
+	for _, app := range cfg.Apps {
+		if app.Store == nil {
+			continue
+		}
+		s, err := store.Open(*app.Store)
+		if err != nil {
+			closeStores(out)
+			return nil, fmt.Errorf("app %s: %w", app.Name, err)
+		}
+		out[app.Name] = s
+	}
+	return out, nil
+}
+
+func closeStores(ss map[string]*store.SQL) {
+	for _, s := range ss {
+		s.Close()
+	}
+}

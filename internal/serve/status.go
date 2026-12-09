@@ -32,6 +32,10 @@ func status(err error) (int, string) {
 	switch {
 	case errors.Is(err, errUnknownApp):
 		return http.StatusNotFound, "unknown app"
+	case errors.Is(err, errRemoved):
+		return http.StatusNotFound, "unknown app"
+	case errors.Is(err, errRestarted):
+		return http.StatusServiceUnavailable, "the app's stream restarted"
 	case errors.Is(err, errTooManyConnections):
 		return http.StatusTooManyRequests, "the app has as many open connections as its quota allows"
 	case errors.Is(err, token.ErrInvalid):
