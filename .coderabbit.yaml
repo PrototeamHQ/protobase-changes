@@ -1,7 +1,0 @@
-# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# Inherits PrototeamHQ/coderabbit/.coderabbit.yaml.
-inheritance: true
-reviews:
-  auto_review:
-    # Reviews are requested by a scheduled "@coderabbitai review" once CI is green, so none runs on open or push.
-    enabled: false
