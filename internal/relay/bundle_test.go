@@ -16,11 +16,11 @@ import (
 func edit(id, body string) change.Change {
 	return change.Change{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Update,
 		Key:    change.Row{"id": {Kind: change.Text, Text: id}},
-		NewRow: change.Row{"id": {Kind: change.Text, Text: id}, "body": {Kind: change.Text, Text: body}}}
+		NewRow: change.Row{"id": {Kind: change.Text, Text: id}, "body": {Kind: change.Text, Text: body}, "room": room}}
 }
 
 func bundled(every int, key ...string) []map[string]any {
-	sub := map[string]any{"resource": "messages", "every": every}
+	sub := map[string]any{"resource": "messages", "where": inRoom, "every": every}
 	if len(key) > 0 {
 		sub["key"] = key
 	}

@@ -13,7 +13,7 @@ func intPtr(n int) *int { return &n }
 func messageRow(id int) change.Change {
 	text := strconv.Itoa(id)
 	return change.Change{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
-		Key: change.Row{"id": {Kind: change.Text, Text: text}}, NewRow: change.Row{"id": {Kind: change.Text, Text: text}}}
+		Key: change.Row{"id": {Kind: change.Text, Text: text}}, NewRow: change.Row{"id": {Kind: change.Text, Text: text}, "room": room}}
 }
 
 func TestATransactionOfMoreRowsThanTheBoundEndsTheQueryWithGap(t *testing.T) {
@@ -42,10 +42,10 @@ func TestATransactionPastItsTestsEndsTheQueriesOfTheTablesItGoesOnChanging(t *te
 	r := newRelay(t, f)
 	r.post(register("a", map[string]any{"cursor": seal(f, 100)}))
 	r.post(register("b", map[string]any{"cursor": seal(f, 100)}))
-	r.post(register("orders", map[string]any{"cursor": seal(f, 100), "subs": []map[string]any{{"resource": "orders"}}}))
+	r.post(register("orders", map[string]any{"cursor": seal(f, 100), "subs": []map[string]any{{"resource": "orders", "where": inRoom}}}))
 	expect(t, r.step())
 	order := change.Change{Table: change.Table{Schema: "public", Name: "orders"}, Operation: change.Insert,
-		Key: change.Row{"id": {Kind: change.Text, Text: "o1"}}, NewRow: change.Row{"id": {Kind: change.Text, Text: "o1"}}}
+		Key: change.Row{"id": {Kind: change.Text, Text: "o1"}}, NewRow: change.Row{"id": {Kind: change.Text, Text: "o1"}, "room": room}}
 	insert(f, 11, 110, order, messageRow(1), messageRow(2))
 	// orders was matched before the tests ran out, and the rest changes only messages.
 	expect(t, r.step(), "gap a", "gap b", "orders:o1")

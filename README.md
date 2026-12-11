@@ -107,7 +107,7 @@ A `where` is one condition on the changed row, an object of one operator:
 
 - A value is a string, a number or a boolean. A number compares numerically, so `12.5` meets `12.50`; a string compares with the column's text byte by byte, as under the C collation; a boolean compares with `t` or `f`.
 - Null works as in a SQL `WHERE`: comparing with it is unknown, and only a condition that holds lets a row in. So `neq` never meets a null; add `{"is_null": column}` with `or` for that.
-- A subscription that requires a column to equal a value, through `eq` or `in` joined by `and` at its top, is found by a hash lookup of the changed row's value. Only the others are tested against every change of their resource, so tokens should lead with such an equality, as the access rule's `tenant_id` gives.
+- A subscription that requires a column to equal a value, through `eq` or `in` joined by `and` at its top, is found by a hash lookup of the changed row's value. Only the others are tested against every change of their resource, so tokens should lead with such an equality, as the access rule's `tenant_id` gives. A live query on [the relay's connection](#the-relays-connection) must have one, as [Efficient live queries](#efficient-live-queries) says.
 - The relay's live queries of one app share one index. Each is looked up by the equality whose values the fewest live queries require when it registers, such as a page's person or channel rather than the workspace every page shares. A changed row then costs one lookup per indexed column, and a test of only the live queries filed under its values.
 
 Each change goes out once, with every subscription of the token it concerns and what it did there: `enter` when the row meets the conditions now and did not before, `update` when it meets them now, and `leave` when it met them and no longer does or was deleted. A truncate leaves every subscription to its table. A row's values show only where a subscription has the row in: an `enter` carries no old row and a `leave` no new row.
@@ -387,11 +387,29 @@ From the service:
 
 - `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration), or its entry alone would make an event larger than 16 MiB. The registration ends, and the page reads again.
 - `{"type": "revoked", "app", "id"}`: the app revoked the registration's session, before any change committed after the revocation. The registration ends.
-- `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`.
+- `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a sub with nothing to look it up by, as [Efficient live queries](#efficient-live-queries) says, a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`.
 
 A message that is not one of the relay's closes the connection with `1008`. Registrations wait while the app's stream has not caught up, as a pull gets `503`. A snapshot is checked against the snapshot the stream took when it started and the transactions the in-memory tail dropped since: it must have seen every one. The service keeps the xids of as many dropped transactions as the tail holds; of older ones it keeps only the newest, so a snapshot that lists a transaction up to that one as in progress gets `gap` too. <gap>A snapshot taken while a transaction runs that began before the dropped transactions whose xids are kept gets gap, because keeping every dropped xid is not implemented.</gap>
 
 The recorded sessions in [`tests/relay-sessions/`](tests/relay-sessions) hold every frame of real sessions in both directions, one JSON file each: a register from a snapshot, a register from a cursor, `gap`, `revoked`, `refused` and unregister, each with its matched changes. The integration tests write them against real Postgres, so the relay's tests replay them as they are.
+
+### Efficient live queries
+
+Every sub of a register must require a column to equal a value: an `eq` or `in` joined by `and` at the top of its `where`. The service finds the live queries a changed row concerns by looking up the row's values, so each live query costs a change only when the change has its value. A live query without such a term would be tested against every change of its table, so a register with one is refused, with a reason that names the table:
+
+```json
+{ "type": "refused", "app": "shop", "id": "r1",
+  "reason": "the live query of messages requires no column to equal a value, so every change of messages would be tested against it: start its where with eq or in, joined by and at the top, such as on the tenant, the person or the record the page shows" }
+```
+
+To make a live query efficient:
+
+- Lead with what the page is about: the tenant, the person or the record it shows. An access rule's `tenant_id` already gives one, so `{"and": [{"eq": ["tenant_id", "t1"]}, {"gt": ["priority", 3]}]}` is looked up by its tenant.
+- Write several values of one column as `in`, not as `or`: `{"in": ["channel_id", [1, 2, 3]]}` is looked up by each value, while an `or` of equalities is tested against every change.
+- A range, a null test or a `not` alone has nothing to look up: add the equality that scopes it, such as the owner of the rows the page lists.
+- A page that lists a whole table with no scope at all, such as an admin list, has no value to look up. Scope it to its tenant, or read it again on a timer instead of live.
+
+When a query has several such terms, the service looks it up by the one whose values the fewest of the app's live queries require, such as a page's channel rather than the workspace every page shares, so the most selective term costs least. The [`live` bounds](#configuration) cap what a transaction may cost beyond that.
 
 ## Destinations
 

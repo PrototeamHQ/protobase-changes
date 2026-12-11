@@ -33,7 +33,7 @@ func TestEventsStayWithinTheirBoundAndAnEntryPastItEndsItsQuery(t *testing.T) {
 	expect(t, r.step())
 	long := change.Change{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
 		Key:    change.Row{"id": {Kind: change.Text, Text: "1"}},
-		NewRow: change.Row{"id": {Kind: change.Text, Text: "1"}, "body": {Kind: change.Text, Text: strings.Repeat("b", 200)}, "note": {Kind: change.Text, Text: strings.Repeat("n", 1500)}}}
+		NewRow: change.Row{"id": {Kind: change.Text, Text: "1"}, "body": {Kind: change.Text, Text: strings.Repeat("b", 200)}, "note": {Kind: change.Text, Text: strings.Repeat("n", 1500)}, "room": room}}
 	insert(f, 11, 110, long)
 	// Each of a, b and c's entries is about 500 bytes: two fit in one event, and wide's alone fits in none.
 	expect(t, r.step(), "a:11", "a:1", "b:11", "b:1", "gap wide", "c:11", "c:1")

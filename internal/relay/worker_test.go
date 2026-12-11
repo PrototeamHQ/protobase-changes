@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pglogrepl"
@@ -187,5 +188,24 @@ func TestRegistrationsMatchedTogetherEachReadTheirOwnFieldsAndSides(t *testing.T
 	}
 	if c := entries[3].Changes[0]; c.NewRow != nil || len(c.Subscriptions) != 1 || c.Subscriptions[0].ID != 0 {
 		t.Errorf("thin read %+v", c)
+	}
+}
+
+func TestALiveQueryWithNothingToLookItUpByIsRefused(t *testing.T) {
+	f := newFeed(t, 10)
+	r := newRelay(t, f)
+	cases := map[string][]map[string]any{
+		"every row":       {{"resource": "messages"}},
+		"a range":         {{"resource": "messages", "where": map[string]any{"gt": []any{"id", 5}}}},
+		"an or":           {{"resource": "messages", "where": map[string]any{"or": []any{inRoom, map[string]any{"eq": []any{"id", 1}}}}}},
+		"one of its subs": {{"resource": "messages", "where": inRoom}, {"resource": "reactions", "where": map[string]any{"is_null": "deleted_at"}}},
+	}
+	for name, subs := range cases {
+		r.post(register("x", map[string]any{"cursor": seal(f, 100), "subs": subs}))
+		sent := r.step()
+		resource := subs[len(subs)-1]["resource"].(string)
+		if n, ok := sent[0].(Notice); len(sent) != 1 || !ok || n.Type != RefusedType || !strings.Contains(n.Reason, "live query of "+resource) {
+			t.Errorf("%s: sent %+v, want refused naming %s", name, sent, resource)
+		}
 	}
 }
