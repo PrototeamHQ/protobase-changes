@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 
 	"github.com/jackc/pglogrepl"
 
@@ -13,9 +14,11 @@ import (
 	"github.com/PrototeamHQ/protobase-changes/internal/token"
 )
 
-// gathered is what a destination found in the feed after its cursor.
+// gathered is what a destination found in the feed after its cursor: the
+// events of one that sends them, or the publications of a relay destination.
 type gathered struct {
-	events []event.Event
+	events       []event.Event
+	publications []publication
 	// end is the commit of the last transaction looked at, events or not;
 	// zero when there was none.
 	end pglogrepl.LSN
@@ -23,8 +26,19 @@ type gathered struct {
 	seen int
 }
 
+// size counts the events or publications gathered.
+func (g gathered) size() int { return len(g.events) + len(g.publications) }
+
+// body is what a batch holds, as its dead letter keeps it.
+func (g gathered) body() ([]byte, error) {
+	if g.publications != nil {
+		return json.Marshal(g.publications)
+	}
+	return json.Marshal(g.events)
+}
+
 // gather looks at the entries in order and takes the destination's events
-// of whole transactions: up to its batch size, or, when until is set, of
+// or publications of whole transactions: up to its batch size, or, when until is set, of
 // every transaction up to the one that committed at until, as a retried
 // batch had them.
 func gather(source string, d *Definition, entries []*feed.Entry, until pglogrepl.LSN) gathered {
@@ -34,13 +48,17 @@ func gather(source string, d *Definition, entries []*feed.Entry, until pglogrepl
 		if until != 0 && entry.Commit() > until {
 			break
 		}
-		if until == 0 && len(g.events) >= d.BatchSize {
+		if until == 0 && g.size() >= d.BatchSize {
 			break
 		}
-		if e, ok := event.Transaction(source, entry, tok); ok {
-			g.events = append(g.events, e)
+		if d.Relay != nil {
+			g.publications = append(g.publications, d.Relay.publications(entry)...)
+		} else {
+			if e, ok := event.Transaction(source, entry, tok); ok {
+				g.events = append(g.events, e)
+			}
+			g.events = append(g.events, event.Named(source, entry, d.Payload, d.types)...)
 		}
-		g.events = append(g.events, event.Named(source, entry, d.Payload, d.types)...)
 		g.end = entry.Commit()
 		g.seen++
 	}

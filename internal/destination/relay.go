@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// Relay publishes the database's broadcasts, the rows inserted into
-// realtime.messages, to the relay's channels: each reaches the sockets the
-// app let join its channel, while the app itself may sleep.
+// Relay publishes the database's broadcasts, the protobase_broadcast
+// messages of committed transactions, to the relay's channels: each reaches
+// the sockets the app let join its channel, while the app itself may sleep.
 type Relay struct {
 	// URL is the relay's publish command for the app.
 	URL string

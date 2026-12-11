@@ -2,7 +2,6 @@ package destination
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -165,7 +164,7 @@ func (w *worker) deliverNext(ctx context.Context) error {
 			return w.lose(ctx)
 		}
 		g := gather(w.source, w.def, entries, 0)
-		if len(g.events) > 0 {
+		if g.size() > 0 {
 			return w.try(ctx, g)
 		}
 		if g.end != 0 {
@@ -230,17 +229,21 @@ func (w *worker) retry(ctx context.Context) error {
 // try sends one batch. It moves the cursor past it once delivered, and
 // otherwise keeps it for a retry, or applies the destination's at_limit.
 func (w *worker) try(ctx context.Context, g gathered) error {
-	if len(g.events) == 0 {
+	if g.size() == 0 {
 		// A changed definition left the retried transactions nothing to send.
 		return w.done(ctx, g)
 	}
 	start := w.state.Position
 	id := batchID(w.def, start.Epoch, start.LSN, g.end)
-	body, err := json.Marshal(g.events)
+	body, err := g.body()
 	if err != nil {
 		return err
 	}
-	err = w.sender.send(ctx, w.def, id, body)
+	if w.def.Relay != nil {
+		err = w.sender.publish(ctx, w.def.Relay, g.publications)
+	} else {
+		err = w.sender.send(ctx, w.def, id, body)
+	}
 	var f *failure
 	if err == nil {
 		return w.done(ctx, g)

@@ -100,15 +100,9 @@ func (s *Sender) post(ctx context.Context, d *Definition, target, id string, bod
 	if err := sign(req.Header, d.Secret, id, s.Now(), body); err != nil {
 		return nil, err
 	}
-	resp, err := s.Client.Do(req)
+	resp, err := s.do(ctx, req)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, &failure{reason: fmt.Sprintf("no answer within %s", requestTimeout)}
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, &failure{reason: "the request did not reach the receiver"}
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -125,4 +119,20 @@ func (s *Sender) post(ctx context.Context, d *Definition, target, id string, bod
 		return nil, &failure{reason: fmt.Sprintf("the answer is over %d bytes", maxFunctionAnswer)}
 	}
 	return answer, nil
+}
+
+// do sends a request whose ctx bounds it by requestTimeout. A request that
+// gets no answer is a failed try, unless the caller's ctx ended.
+func (s *Sender) do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	resp, err := s.Client.Do(req)
+	if err == nil {
+		return resp, nil
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, &failure{reason: fmt.Sprintf("no answer within %s", requestTimeout)}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, &failure{reason: "the request did not reach the receiver"}
 }
