@@ -9,7 +9,6 @@ import (
 	"github.com/coder/websocket"
 	"golang.org/x/sync/semaphore"
 
-	"github.com/PrototeamHQ/protobase-changes/internal/feed"
 	"github.com/PrototeamHQ/protobase-changes/internal/keys"
 	"github.com/PrototeamHQ/protobase-changes/internal/relay"
 )
@@ -42,11 +41,11 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.CloseNow()
-	feeds := map[string]*feed.Feed{}
+	apps := map[string]relay.App{}
 	for name, a := range conn.covered {
-		feeds[name] = a.feed
+		apps[name] = relay.App{Feed: a.feed, Quota: a.live}
 	}
-	relay.Serve(ctx, c, feeds, s.now)
+	relay.Serve(ctx, c, apps, s.now)
 }
 
 // bearerKey returns the request's bearer key.

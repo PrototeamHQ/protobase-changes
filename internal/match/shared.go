@@ -18,6 +18,8 @@ type sharedEntry struct {
 	sub   Subscription
 	// keys are what it is looked up by; none when every change tests it.
 	keys []indexKey
+	// terms is what one test of it counts, at least one.
+	terms uint64
 	// mark is the match that last tested it, so one found twice counts once.
 	mark uint64
 }
@@ -50,7 +52,7 @@ type Shared struct {
 	owners    map[string][]*sharedEntry
 	// matches counts the matches made, each one's mark.
 	matches uint64
-	// tests counts the subscriptions the matches tested.
+	// tests counts the terms of the subscriptions the matches tested.
 	tests uint64
 }
 
@@ -66,7 +68,7 @@ func (s *Shared) Add(owner string, subs []Subscription) {
 			r = newSharedResource()
 			s.resources[sub.Resource] = r
 		}
-		e := &sharedEntry{owner: owner, sub: sub}
+		e := &sharedEntry{owner: owner, sub: sub, terms: uint64(max(1, Terms(sub.Where)))}
 		r.all[e] = true
 		s.owners[owner] = append(s.owners[owner], e)
 		terms := anchors(sub.Where)
@@ -170,7 +172,7 @@ func (s *Shared) Match(resource string, c *change.Change, into []Owned) []Owned 
 			return
 		}
 		e.mark = mark
-		s.tests++
+		s.tests += e.terms
 		if effect, ok := effectOf(e.sub.membership(before), e.sub.membership(after)); ok {
 			into = append(into, Owned{Owner: e.owner, Tag: Tag{ID: e.sub.ID, Effect: effect}})
 		}
@@ -191,8 +193,9 @@ func (s *Shared) Match(resource string, c *change.Change, into []Owned) []Owned 
 	return sortOwned(into, start)
 }
 
-// Tests counts the subscriptions Match tested, over all its matches: the
-// work it did, whether or not they matched.
+// Tests counts the terms of the subscriptions Match tested, as Terms
+// counts them, over all its matches: the work it did, whether or not they
+// matched. Removing every row of a truncate counts one for each.
 func (s *Shared) Tests() uint64 { return s.tests }
 
 func sortOwned(tags []Owned, start int) []Owned {

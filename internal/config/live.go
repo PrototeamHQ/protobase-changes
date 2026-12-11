@@ -9,17 +9,29 @@ type Live struct {
 	// sent: a live query that one transaction changes more of its rows of
 	// ends with gap, and its page reads again instead.
 	TransactionRows *int `json:"transaction_rows"`
-	// TransactionTests bounds how many times one transaction's rows are
-	// tested against the conditions of the app's live queries: past it,
-	// every live query of a table the rest of the transaction changes ends
-	// with gap.
+	// TransactionTests bounds the terms of the app's live queries' conditions
+	// one transaction's rows are tested against, each test counting the
+	// terms of the conditions it tests: past it, every live query of a table
+	// the rest of the transaction changes ends with gap.
 	TransactionTests *int `json:"transaction_tests"`
+	// Queries bounds the app's live queries at once, across every relay
+	// connection: a register past it is refused.
+	Queries *int `json:"queries"`
+	// QueryTerms bounds the terms of one live query: each condition, each
+	// value an in lists, each key column and each field counts one.
+	QueryTerms *int `json:"query_terms"`
+	// Terms bounds the terms of the app's live queries together, which the
+	// memory they take follows.
+	Terms *int `json:"terms"`
 }
 
 // The defaults of Live's bounds.
 const (
 	DefaultTransactionRows  = 500
 	DefaultTransactionTests = 1000000
+	DefaultQueries          = 10000
+	DefaultQueryTerms       = 1000
+	DefaultTerms            = 200000
 )
 
 // Rows is TransactionRows, or its default.
@@ -27,6 +39,15 @@ func (l Live) Rows() int { return orDefault(l.TransactionRows, DefaultTransactio
 
 // Tests is TransactionTests, or its default.
 func (l Live) Tests() int { return orDefault(l.TransactionTests, DefaultTransactionTests) }
+
+// MaxQueries is Queries, or its default.
+func (l Live) MaxQueries() int { return orDefault(l.Queries, DefaultQueries) }
+
+// MaxQueryTerms is QueryTerms, or its default.
+func (l Live) MaxQueryTerms() int { return orDefault(l.QueryTerms, DefaultQueryTerms) }
+
+// MaxTerms is Terms, or its default.
+func (l Live) MaxTerms() int { return orDefault(l.Terms, DefaultTerms) }
 
 func orDefault(v *int, otherwise int) int {
 	if v == nil {
@@ -41,6 +62,15 @@ func (l Live) validate() error {
 	}
 	if v := l.TransactionTests; v != nil && *v < 1 {
 		return fmt.Errorf("live.transaction_tests must be at least 1")
+	}
+	if v := l.Queries; v != nil && *v < 1 {
+		return fmt.Errorf("live.queries must be at least 1")
+	}
+	if v := l.QueryTerms; v != nil && *v < 1 {
+		return fmt.Errorf("live.query_terms must be at least 1")
+	}
+	if l.MaxTerms() < l.MaxQueryTerms() {
+		return fmt.Errorf("live.terms must be at least live.query_terms, %d", l.MaxQueryTerms())
 	}
 	return nil
 }
