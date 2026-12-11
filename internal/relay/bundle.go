@@ -151,7 +151,12 @@ func (b *bundle) flush(now time.Time) ([]event.Change, *feed.Entry) {
 	}
 	held, last := b.held, b.last
 	b.held, b.at, b.last = nil, map[string]int{}, nil
-	b.next = tickAfter(now, b.every)
+	// The tick after the one that was due, so a flush a moment late does not
+	// skip a tick; a tick long past starts from now.
+	b.next = b.next.Add(b.every)
+	if !b.next.After(now) {
+		b.next = tickAfter(now, b.every)
+	}
 	return held, last
 }
 

@@ -48,6 +48,17 @@ func TestABundledQueryHearsAtMostOncePerInterval(t *testing.T) {
 	if c := entry.Changes[1]; c.NewRow["body"] != "second" || c.Subscriptions[0].Effect != match.Update {
 		t.Fatalf("held change %+v, want the latest", c)
 	}
+
+	// A flush a moment after its tick holds what follows until the next tick, not the one after.
+	insert(f, 14, 140)
+	expect(t, r.step())
+	now = time.Unix(1003, 10_000_000)
+	expect(t, r.step(), "r1:14")
+	insert(f, 15, 150)
+	expect(t, r.step())
+	if at, _ := r.w.nextFlush(); !at.Equal(time.Unix(1004, 0)) {
+		t.Fatalf("next flush %v, want the next tick", at)
+	}
 }
 
 func TestBundlesMergeWhatARowDid(t *testing.T) {
