@@ -32,7 +32,8 @@ type App struct {
 
 // Serve reads the relay's messages on c until it closes or ctx ends, and
 // serves the registrations of apps, those the connection's key covers. A
-// register for another app is refused. A message that is not one the
+// register for another app is refused, as is one for an app whose worker
+// holds as many registers as it queues. A message that is not one the
 // relay sends closes the connection.
 func Serve(ctx context.Context, c *websocket.Conn, apps map[string]App, now func() time.Time) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -85,9 +86,10 @@ func Serve(ctx context.Context, c *websocket.Conn, apps map[string]App, now func
 				cancel()
 			})
 		}
-		if w.post(ctx, m) != nil {
-			// The service stops or a worker's write failed.
-			c.CloseNow()
+		if w.post(m, len(data)) {
+			continue
+		}
+		if send(ctx, Notice{Type: RefusedType, App: m.App, ID: m.ID, Reason: busyReason}) != nil {
 			return
 		}
 	}
