@@ -47,17 +47,18 @@ func (c *Condition) eval(row view) truth {
 	if v.Kind == change.Null {
 		return unknown
 	}
+	o := operand{text: v.Text}
 	switch c.op {
 	case opIn:
 		result := no
 		for _, value := range c.values {
-			result = max(result, compareWith(opEq, value, v.Text))
+			result = max(result, compareWith(opEq, value, &o))
 		}
 		return result
 	case opBetween:
-		return min(compareWith(opGte, c.values[0], v.Text), compareWith(opLte, c.values[1], v.Text))
+		return min(compareWith(opGte, c.values[0], &o), compareWith(opLte, c.values[1], &o))
 	}
-	return compareWith(c.op, c.values[0], v.Text)
+	return compareWith(c.op, c.values[0], &o)
 }
 
 // combine joins the parts of an AND, whose decisive truth is no, or of an
@@ -83,8 +84,8 @@ func combine(parts []*Condition, row view, decisive truth) truth {
 	return result
 }
 
-func compareWith(op operator, c constant, text string) truth {
-	cmp, ok := c.compare(text)
+func compareWith(op operator, c constant, o *operand) truth {
+	cmp, ok := o.compare(c)
 	if !ok {
 		return unknown
 	}

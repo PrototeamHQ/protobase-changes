@@ -20,13 +20,22 @@ type entry struct {
 	position int
 }
 
-// indexKey is one column's value as an equality states it: as text, or as a
-// number in its canonical form.
+// indexKey is one column's value as an equality states it: as text, as a
+// whole number, or as any other number in its canonical form.
 type indexKey struct {
-	column string
-	number bool
-	text   string
+	column  string
+	kind    keyKind
+	integer int64
+	text    string
 }
+
+type keyKind uint8
+
+const (
+	textKey keyKind = iota
+	integerKey
+	fractionKey
+)
 
 // resource holds one resource's subscriptions. One that requires a column to
 // equal a constant is found by hash lookup of that column's value; only the
@@ -113,18 +122,9 @@ func (r *resource) candidates(rows ...*view) []*entry {
 	}
 	for _, column := range r.columns {
 		for _, row := range rows {
-			if row == nil {
-				continue
-			}
-			v, ok := row.get(column)
-			if !ok || v.Kind != change.Text {
-				continue
-			}
-			for _, e := range r.lookup[indexKey{column: column, text: v.Text}] {
-				found[e] = true
-			}
-			if n, ok := parseNumber(v.Text); ok {
-				for _, e := range r.lookup[indexKey{column: column, number: true, text: n.RatString()}] {
+			keys, n := rowKeys(column, row)
+			for _, key := range keys[:n] {
+				for _, e := range r.lookup[key] {
 					found[e] = true
 				}
 			}
@@ -136,4 +136,23 @@ func (r *resource) candidates(rows ...*view) []*entry {
 	}
 	slices.SortFunc(out, func(a, b *entry) int { return a.position - b.position })
 	return out
+}
+
+// rowKeys are the keys the row's value of column is looked up by: as text,
+// and as a number when it reads as one. n counts them.
+func rowKeys(column string, row *view) (keys [2]indexKey, n int) {
+	if row == nil {
+		return keys, 0
+	}
+	v, ok := row.get(column)
+	if !ok || v.Kind != change.Text {
+		return keys, 0
+	}
+	keys[0] = indexKey{column: column, kind: textKey, text: v.Text}
+	o := operand{text: v.Text}
+	if key, ok := o.numberKey(column); ok {
+		keys[1] = key
+		return keys, 2
+	}
+	return keys, 1
 }

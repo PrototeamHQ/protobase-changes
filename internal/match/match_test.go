@@ -7,7 +7,7 @@ import (
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
 )
 
-func index(t *testing.T, wheres ...string) *Index {
+func index(t testing.TB, wheres ...string) *Index {
 	t.Helper()
 	subs := make([]Subscription, len(wheres))
 	for i, where := range wheres {
@@ -139,5 +139,27 @@ func TestEqualitiesAreLookedUpNotScanned(t *testing.T) {
 	}
 	if !reflect.DeepEqual(r.columns, []string{"channel_id", "tenant_id"}) || len(r.scan) != 1 {
 		t.Errorf("indexed %v, scanned %d", r.columns, len(r.scan))
+	}
+}
+
+func TestNumbersAreLookedUpByValue(t *testing.T) {
+	ix := index(t, `{"eq": ["n", 7]}`, `{"eq": ["n", 7.5]}`, `{"eq": ["n", 1e3]}`, `{"eq": ["n", 9223372036854775808]}`, `{"eq": ["n", "7"]}`)
+	r := ix.resources["messages"]
+	cases := map[string][]int{
+		"7":                   {10, 14},
+		"7.0":                 {10},
+		"7.50":                {11},
+		"1000":                {12},
+		"9223372036854775808": {13},
+		"x":                   nil,
+	}
+	for value, want := range cases {
+		var got []int
+		for _, e := range r.candidates(&view{row: row("n", value)}) {
+			got = append(got, e.ID)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: candidates %v, want %v", value, got, want)
+		}
 	}
 }
