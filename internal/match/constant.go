@@ -3,11 +3,11 @@ package match
 import (
 	"bytes"
 	"cmp"
-	"strconv"
 	"encoding/json"
 	"fmt"
 	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
