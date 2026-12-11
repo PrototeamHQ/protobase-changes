@@ -60,49 +60,53 @@ func TestParseQuotas(t *testing.T) {
 }
 
 func TestParseLive(t *testing.T) {
-	c, err := Parse(strings.NewReader(withApp(`"live": {"transaction_rows": 50, "transaction_tests": 2000}`)))
+	c, err := Parse(strings.NewReader(withApp(`"live": {"transaction_rows": 50, "transaction_tests": 2000, "queries": 3, "query_terms": 40, "terms": 90}`)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := c.Apps[0].Live; l.Rows() != 50 || l.Tests() != 2000 {
+	if l := c.Apps[0].Live; l.Rows() != 50 || l.Tests() != 2000 || l.MaxQueries() != 3 || l.MaxQueryTerms() != 40 || l.MaxTerms() != 90 {
 		t.Fatalf("live %+v", l)
 	}
 	c, err = Parse(strings.NewReader(valid))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := c.Apps[0].Live; l.Rows() != DefaultTransactionRows || l.Tests() != DefaultTransactionTests {
-		t.Fatalf("live bounds left out are %d and %d, want the defaults", l.Rows(), l.Tests())
+	if l := c.Apps[0].Live; l.Rows() != DefaultTransactionRows || l.Tests() != DefaultTransactionTests ||
+		l.MaxQueries() != DefaultQueries || l.MaxQueryTerms() != DefaultQueryTerms || l.MaxTerms() != DefaultTerms {
+		t.Fatalf("live bounds left out are %+v, want the defaults", l)
 	}
 }
 
 func TestParseRefuses(t *testing.T) {
 	cases := map[string]string{
-		"unknown field": `{"apps": [], "extra": 1}`,
-		"no apps":       `{"listen": ":8080", "apps": []}`,
-		"slot case":     strings.Replace(valid, `"slot": "protobase_changes"`, `"slot": "Protobase"`, 1),
-		"slot length":   strings.Replace(valid, `"slot": "protobase_changes"`, `"slot": "`+strings.Repeat("a", 64)+`"`, 1),
-		"publication":   strings.Replace(valid, `"publication": "protobase_changes"`, `"publication": "a-b"`, 1),
-		"no url":        strings.Replace(valid, `"postgres://localhost/shop"`, `""`, 1),
-		"no tail":       strings.Replace(valid, `1000`, `0`, 1),
-		"twice":         strings.Replace(valid, `}]`, `}, `+valid[10:strings.Index(valid, `}]`)+1]+`]`, 1),
-		"no listen":     strings.Replace(valid, `":8080"`, `""`, 1),
-		"no issuer":     strings.Replace(valid, `"https://shop.example"`, `""`, 1),
-		"no keys":       strings.Replace(valid, `["/run/secrets/shop_key"]`, `[]`, 1),
-		"trailing":      valid + `{}`,
-		"trailing ]":    valid + `]`,
-		"trailing }":    valid + `}`,
-		"slot digit":    strings.Replace(valid, `"slot": "protobase_changes"`, `"slot": "123"`, 1),
-		"store kind":    withApp(`"store": {"kind": "mysql", "url": "x"}`),
-		"live rows":     withApp(`"live": {"transaction_rows": 0}`),
-		"live tests":    withApp(`"live": {"transaction_tests": -1}`),
-		"live unknown":  withApp(`"live": {"rows": 5}`),
-		"store url":     withApp(`"store": {"kind": "postgres", "path": "/tmp/x"}`),
-		"store both":    withApp(`"store": {"kind": "sqlite", "path": "/tmp/x", "url": "postgres://x"}`),
-		"functions url": withApp(`"functions_url": "shop.internal/api/functions"`),
-		"no rate":       withApp(`"quotas": {"changes_per_second": 0}`),
-		"no connection": withApp(`"quotas": {"connections": -1}`),
-		"quota field":   withApp(`"quotas": {"bytes": 1}`),
+		"unknown field":              `{"apps": [], "extra": 1}`,
+		"no apps":                    `{"listen": ":8080", "apps": []}`,
+		"slot case":                  strings.Replace(valid, `"slot": "protobase_changes"`, `"slot": "Protobase"`, 1),
+		"slot length":                strings.Replace(valid, `"slot": "protobase_changes"`, `"slot": "`+strings.Repeat("a", 64)+`"`, 1),
+		"publication":                strings.Replace(valid, `"publication": "protobase_changes"`, `"publication": "a-b"`, 1),
+		"no url":                     strings.Replace(valid, `"postgres://localhost/shop"`, `""`, 1),
+		"no tail":                    strings.Replace(valid, `1000`, `0`, 1),
+		"twice":                      strings.Replace(valid, `}]`, `}, `+valid[10:strings.Index(valid, `}]`)+1]+`]`, 1),
+		"no listen":                  strings.Replace(valid, `":8080"`, `""`, 1),
+		"no issuer":                  strings.Replace(valid, `"https://shop.example"`, `""`, 1),
+		"no keys":                    strings.Replace(valid, `["/run/secrets/shop_key"]`, `[]`, 1),
+		"trailing":                   valid + `{}`,
+		"trailing ]":                 valid + `]`,
+		"trailing }":                 valid + `}`,
+		"slot digit":                 strings.Replace(valid, `"slot": "protobase_changes"`, `"slot": "123"`, 1),
+		"store kind":                 withApp(`"store": {"kind": "mysql", "url": "x"}`),
+		"live rows":                  withApp(`"live": {"transaction_rows": 0}`),
+		"live tests":                 withApp(`"live": {"transaction_tests": -1}`),
+		"live unknown":               withApp(`"live": {"rows": 5}`),
+		"live queries":               withApp(`"live": {"queries": 0}`),
+		"live query terms":           withApp(`"live": {"query_terms": 0}`),
+		"live terms below one query": withApp(`"live": {"terms": 999}`),
+		"store url":                  withApp(`"store": {"kind": "postgres", "path": "/tmp/x"}`),
+		"store both":                 withApp(`"store": {"kind": "sqlite", "path": "/tmp/x", "url": "postgres://x"}`),
+		"functions url":              withApp(`"functions_url": "shop.internal/api/functions"`),
+		"no rate":                    withApp(`"quotas": {"changes_per_second": 0}`),
+		"no connection":              withApp(`"quotas": {"connections": -1}`),
+		"quota field":                withApp(`"quotas": {"bytes": 1}`),
 	}
 	for name, input := range cases {
 		if _, err := Parse(strings.NewReader(input)); err == nil {

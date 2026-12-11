@@ -151,7 +151,7 @@ The config lists every app database to follow; unknown fields stop startup.
       "store": { "kind": "postgres", "url": "postgres://changes@db.internal/shop" },
       "functions_url": "http://shop.internal/api/functions",
       "quotas": { "changes_per_second": 5000, "connections": 200 },
-      "live": { "transaction_rows": 500, "transaction_tests": 1000000 }
+      "live": { "transaction_rows": 500, "transaction_tests": 1000000, "queries": 10000, "query_terms": 1000, "terms": 200000 }
     }
   ]
 }
@@ -172,9 +172,12 @@ The config lists every app database to follow; unknown fields stop startup.
 - `quotas`: bounds on the app's share of a process that serves many apps, each unlimited when left out:
   - `changes_per_second`: the row changes its stream takes in per second, a second's worth at once. An app writing faster falls behind on its own and the other apps keep their pace. Postgres keeps its WAL meanwhile, so nothing is lost while the lag stays under `max_slot_wal_keep_size`; past it, the slot is invalidated, as [Running without it](#running-without-it) says.
   - `connections`: the consumers pulling its changes at once, over every transport; one more gets `429`.
-- `live`: bounds on the work one transaction makes for the app's live queries on [the relay's connection](#the-relays-connection), each with a default. A live query past one ends with `gap`, and its page reads again, which costs less than the work it stops:
+- `live`: bounds on the app's live queries on [the relay's connection](#the-relays-connection), each with a default. The first two bound the work one transaction makes for them: a live query past one ends with `gap`, and its page reads again, which costs less than the work it stops. The others bound the app's live queries at once, counted over every connection of the relay: a register past one is `refused`, with a reason that names the bound:
   - `transaction_rows`, 500 when left out: the rows of one transaction one live query is sent. A live query that one transaction changes more of its rows of gets none of them.
-  - `transaction_tests`, 1,000,000 when left out: how many times one transaction's changed rows are tested against live queries' conditions, about a tenth of a second of work. Once matching a transaction reaches it, every live query of a table the rest of the transaction changes gets none of it. Only the live queries filed under a changed row's values are tested, so this takes many live queries that share their most selective value and that the rows do not meet, such as thousands of pages that require only the workspace.
+  - `transaction_tests`, 1,000,000 when left out: the terms of live queries' conditions one transaction's changed rows are tested against, each test counting the terms of the conditions it tests, as `query_terms` counts them: a few hundredths of a second of work. Once matching a transaction reaches it, every live query of a table the rest of the transaction changes gets none of it. Only the live queries filed under a changed row's values are tested, so this takes many live queries that share their most selective value and that the rows do not meet, such as thousands of pages that require only the workspace.
+  - `queries`, 10,000 when left out: the app's live queries.
+  - `query_terms`, 1,000 when left out: the terms of one live query. Each condition counts one, as does each value an `in` lists, each `key` column and each field it reads.
+  - `terms`, 200,000 when left out: the terms of the app's live queries together, which the memory they take follows, about 500 bytes for each term. It must be at least `query_terms`.
 
 ### Many apps
 
@@ -387,7 +390,7 @@ From the service:
 
 - `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration), or its entry alone would make an event larger than 16 MiB. The registration ends, and the page reads again.
 - `{"type": "revoked", "app", "id"}`: the app revoked the registration's session, before any change committed after the revocation. The registration ends.
-- `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a sub with nothing to look it up by, as [Efficient live queries](#efficient-live-queries) says, a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`.
+- `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a sub with nothing to look it up by, as [Efficient live queries](#efficient-live-queries) says, a live query past the app's [`live` bounds](#configuration), a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`.
 
 A message that is not one of the relay's closes the connection with `1008`. Registrations wait while the app's stream has not caught up, as a pull gets `503`. A snapshot is checked against the snapshot the stream took when it started and the transactions the in-memory tail dropped since: it must have seen every one. The service keeps the xids of as many dropped transactions as the tail holds; of older ones it keeps only the newest, so a snapshot that lists a transaction up to that one as in progress gets `gap` too. <gap>A snapshot taken while a transaction runs that began before the dropped transactions whose xids are kept gets gap, because keeping every dropped xid is not implemented.</gap>
 
@@ -408,6 +411,8 @@ To make a live query efficient:
 - Write several values of one column as `in`, not as `or`: `{"in": ["channel_id", [1, 2, 3]]}` is looked up by each value, while an `or` of equalities is tested against every change.
 - A range, a null test or a `not` alone has nothing to look up: add the equality that scopes it, such as the owner of the rows the page lists.
 - A page that lists a whole table with no scope at all, such as an admin list, has no value to look up. Scope it to its tenant, or read it again on a timer instead of live.
+
+Keep each live query small, and their number low: an app's live queries count against its [`live` bounds](#configuration) until they end. Give a page one live query, with an `in` over the rows it shows, rather than one for each row; subscribe to what many rows share, such as their parent's id, rather than an `in` of every one of them; and read only the fields the page shows.
 
 When a query has several such terms, the service looks it up by the one whose values the fewest of the app's live queries require, such as a page's channel rather than the workspace every page shares, so the most selective term costs least. The [`live` bounds](#configuration) cap what a transaction may cost beyond that.
 

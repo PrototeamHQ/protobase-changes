@@ -80,7 +80,7 @@ type fakeRelay struct {
 
 func newRelay(t *testing.T, f *feed.Feed) *fakeRelay {
 	r := &fakeRelay{t: t}
-	r.w = newWorker("shop", f, func(_ context.Context, msg any) error {
+	r.w = newWorker("shop", f, NewQuota(f.App.Live), func(_ context.Context, msg any) error {
 		if e, ok := msg.(encodedEvent); ok {
 			msg = decodeEvent(t, e)
 		}

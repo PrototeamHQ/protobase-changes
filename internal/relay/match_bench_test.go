@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pglogrepl"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
+	"github.com/PrototeamHQ/protobase-changes/internal/config"
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
 	"github.com/PrototeamHQ/protobase-changes/internal/token"
 )
@@ -27,7 +28,7 @@ func benchText(s string) change.Value { return change.Value{Kind: change.Text, T
 // their ids.
 func benchWorker(b *testing.B, subsOf func(page int) []string) (*worker, []string) {
 	b.Helper()
-	w := newWorker("shop", &feed.Feed{}, nil, func() time.Time { return time.Unix(1000, 0) })
+	w := newWorker("shop", &feed.Feed{}, NewQuota(config.Live{}), nil, func() time.Time { return time.Unix(1000, 0) })
 	for page := range benchOnline {
 		for _, sub := range subsOf(page) {
 			var s token.Sub
@@ -133,8 +134,8 @@ func BenchmarkChannelMessageWithBundledSidebars(b *testing.B) {
 // BenchmarkWideTransaction matches one transaction that inserts 10,000
 // messages of the workspace against 1,000 pages whose conditions only the
 // workspace can look up, and none of which the rows meet. Without bounds
-// each row tests every page; under the default bounds, matching stops at a
-// million tests and those pages read again.
+// each row tests every page; under the default bounds, matching stops once
+// it tested a million terms and those pages read again.
 func BenchmarkWideTransaction(b *testing.B) {
 	tx := &change.Transaction{Xid: 50, CommitLSN: 500, EndLSN: 508}
 	for i := range benchMembers {

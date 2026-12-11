@@ -183,3 +183,14 @@ func TestLookedUp(t *testing.T) {
 		t.Error("a subscription of every row is looked up")
 	}
 }
+
+func TestTermsCountEachConditionAndEachValueOfAnIn(t *testing.T) {
+	where := compile(t, `{"and": [{"eq": ["tenant_id", 7]}, {"or": [{"in": ["id", [1, 2, 3]]}, {"not": {"is_null": "x"}}]}]}`)
+	// and, eq, or, three values, not, is_null.
+	if n := Terms(where); n != 8 {
+		t.Fatalf("%d terms, want 8", n)
+	}
+	if Terms(nil) != 0 {
+		t.Fatal("a subscription of every row has terms")
+	}
+}

@@ -34,6 +34,8 @@ type registration struct {
 	cursor string
 	// lsn is where it got to in the feed, once placed.
 	lsn pglogrepl.LSN
+	// terms is what it counts toward its app's quota.
+	terms int
 	// due is whether the transaction the worker matches is one it has not
 	// had, and pending its changes of it so far.
 	due     bool
@@ -73,7 +75,7 @@ func newRegistration(m Message) (r *registration, reason string) {
 		return nil, "a register starts from a snapshot or a cursor, not both"
 	}
 	r = &registration{id: m.ID, subs: subs, fields: m.Fields, fieldSet: listed(m.Fields),
-		bundle: newBundle(m.Subs), sid: m.Sid, cursor: m.Cursor}
+		bundle: newBundle(m.Subs), sid: m.Sid, cursor: m.Cursor, terms: terms(subs, m)}
 	if m.Snapshot != "" {
 		seen, err := visibility.Parse(m.Snapshot)
 		if err != nil {
@@ -91,6 +93,20 @@ func listed(names []string) string {
 		panic("relay: a list of strings always encodes")
 	}
 	return string(out)
+}
+
+// terms counts a registration's terms: those of its subscriptions'
+// conditions, as match.Terms counts them, its subs' key columns and its
+// fields.
+func terms(subs []match.Subscription, m Message) int {
+	n := len(m.Fields)
+	for _, sub := range subs {
+		n += match.Terms(sub.Where)
+	}
+	for _, sub := range m.Subs {
+		n += len(sub.Key)
+	}
+	return n
 }
 
 // unindexedReason is why a live query of resource with no equality to look

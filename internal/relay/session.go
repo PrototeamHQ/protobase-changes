@@ -23,11 +23,18 @@ const (
 	writeTimeout = 30 * time.Second
 )
 
+// App is an app a relay connection serves: its feed, and the quota its
+// live queries share with the app's other connections.
+type App struct {
+	Feed  *feed.Feed
+	Quota *Quota
+}
+
 // Serve reads the relay's messages on c until it closes or ctx ends, and
-// serves the registrations of the apps of feeds, those the connection's key
-// covers. A register for another app is refused. A message that is not
-// one the relay sends closes the connection.
-func Serve(ctx context.Context, c *websocket.Conn, feeds map[string]*feed.Feed, now func() time.Time) {
+// serves the registrations of apps, those the connection's key covers. A
+// register for another app is refused. A message that is not one the
+// relay sends closes the connection.
+func Serve(ctx context.Context, c *websocket.Conn, apps map[string]App, now func() time.Time) {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() {
@@ -58,7 +65,7 @@ func Serve(ctx context.Context, c *websocket.Conn, feeds map[string]*feed.Feed, 
 			c.Close(websocket.StatusPolicyViolation, "invalid message")
 			return
 		}
-		f, ok := feeds[m.App]
+		a, ok := apps[m.App]
 		if !ok {
 			if m.Type == RegisterType {
 				if send(ctx, Notice{Type: RefusedType, App: m.App, ID: m.ID, Reason: "the key does not cover the app"}) != nil {
@@ -69,7 +76,7 @@ func Serve(ctx context.Context, c *websocket.Conn, feeds map[string]*feed.Feed, 
 		}
 		w := workers[m.App]
 		if w == nil {
-			w = newWorker(m.App, f, send, now)
+			w = newWorker(m.App, a.Feed, a.Quota, send, now)
 			workers[m.App] = w
 			// run ends only when ctx ends or a write fails: either way the
 			// connection ends, and its reader then returns.

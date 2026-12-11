@@ -21,8 +21,11 @@ type send func(ctx context.Context, msg any) error
 type worker struct {
 	app  string
 	feed *feed.Feed
-	send send
-	now  func() time.Time
+	// quota counts the app's live queries across connections: the worker's
+	// registrations, waiting or placed, count until they end.
+	quota *Quota
+	send  send
+	now   func() time.Time
 
 	inbox chan Message
 	// maxEvent bounds one event it sends, in bytes.
@@ -42,8 +45,8 @@ type worker struct {
 	waiting []*registration
 }
 
-func newWorker(app string, f *feed.Feed, s send, now func() time.Time) *worker {
-	return &worker{app: app, feed: f, send: s, now: now, inbox: make(chan Message, inboxSize), maxEvent: maxEventBytes,
+func newWorker(app string, f *feed.Feed, q *Quota, s send, now func() time.Time) *worker {
+	return &worker{app: app, feed: f, quota: q, send: s, now: now, inbox: make(chan Message, inboxSize), maxEvent: maxEventBytes,
 		regs: map[string]*registration{}, index: match.NewShared()}
 }
 
@@ -59,8 +62,17 @@ func (w *worker) post(ctx context.Context, m Message) error {
 }
 
 // run takes the posted messages and sends the registrations their changes
-// until ctx ends or a send fails.
+// until ctx ends or a send fails. Its registrations then end, and no longer
+// count toward the app's quota.
 func (w *worker) run(ctx context.Context) error {
+	defer func() {
+		for _, r := range w.regs {
+			w.quota.release(r.terms)
+		}
+		for _, r := range w.waiting {
+			w.quota.release(r.terms)
+		}
+	}()
 	// Reset for each wait while a bundle holds changes; a Reset drops a stale
 	// tick, so the timer needs no draining.
 	flushTimer := time.NewTimer(time.Hour)
@@ -124,7 +136,13 @@ func (w *worker) receive(ctx context.Context) error {
 func (w *worker) apply(ctx context.Context, m Message) error {
 	if m.Type == UnregisterType {
 		w.drop(m.ID)
-		w.waiting = slices.DeleteFunc(w.waiting, func(r *registration) bool { return r.id == m.ID })
+		w.waiting = slices.DeleteFunc(w.waiting, func(r *registration) bool {
+			if r.id != m.ID {
+				return false
+			}
+			w.quota.release(r.terms)
+			return true
+		})
 		return nil
 	}
 	if w.registered(m.ID) {
@@ -134,15 +152,20 @@ func (w *worker) apply(ctx context.Context, m Message) error {
 	if r == nil {
 		return w.notice(ctx, RefusedType, m.ID, reason)
 	}
+	if reason := w.quota.take(r.terms); reason != "" {
+		return w.notice(ctx, RefusedType, m.ID, reason)
+	}
 	w.waiting = append(w.waiting, r)
 	return nil
 }
 
 // drop ends the placed registration of id, if there is one.
 func (w *worker) drop(id string) {
-	if _, ok := w.regs[id]; !ok {
+	r, ok := w.regs[id]
+	if !ok {
 		return
 	}
+	w.quota.release(r.terms)
 	delete(w.regs, id)
 	w.index.Remove(id)
 	w.ids = nil
@@ -154,31 +177,34 @@ func (w *worker) registered(id string) bool {
 }
 
 // place starts the waiting registrations, in the order they came, while
-// the feed is ready.
+// the feed is ready. One that cannot start ends with a notice.
 func (w *worker) place(ctx context.Context) error {
 	for len(w.waiting) > 0 {
 		r := w.waiting[0]
-		var err error
-		switch r.place(w.feed, w.now()) {
-		case notReady:
+		result := r.place(w.feed, w.now())
+		if result == notReady {
 			return nil
-		case placed:
+		}
+		w.waiting = w.waiting[1:]
+		if result == placed {
 			w.regs[r.id] = r
 			w.index.Add(r.id, r.subs)
 			w.ids = nil
-		case gap:
-			err = w.notice(ctx, GapType, r.id, "")
-		case revoked:
-			err = w.notice(ctx, RevokedType, r.id, "")
-		case invalidCursor:
-			err = w.notice(ctx, RefusedType, r.id, "invalid cursor")
+			continue
 		}
-		if err != nil {
+		w.quota.release(r.terms)
+		if err := w.notice(ctx, placeNotices[result].typ, r.id, placeNotices[result].reason); err != nil {
 			return err
 		}
-		w.waiting = w.waiting[1:]
 	}
 	return nil
+}
+
+// placeNotices are what the relay hears of a registration that cannot start.
+var placeNotices = map[placement]struct{ typ, reason string }{
+	gap:           {GapType, ""},
+	revoked:       {RevokedType, ""},
+	invalidCursor: {RefusedType, "invalid cursor"},
 }
 
 func (w *worker) notice(ctx context.Context, typ, id, reason string) error {
