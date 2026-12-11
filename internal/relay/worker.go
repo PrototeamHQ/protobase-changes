@@ -25,6 +25,8 @@ type worker struct {
 	now  func() time.Time
 
 	inbox chan Message
+	// maxEvent bounds one event it sends, in bytes.
+	maxEvent int
 
 	// Only run touches these.
 	regs map[string]*registration
@@ -41,8 +43,8 @@ type worker struct {
 }
 
 func newWorker(app string, f *feed.Feed, s send, now func() time.Time) *worker {
-	return &worker{app: app, feed: f, send: s, now: now, inbox: make(chan Message, inboxSize), regs: map[string]*registration{},
-		index: match.NewShared()}
+	return &worker{app: app, feed: f, send: s, now: now, inbox: make(chan Message, inboxSize), maxEvent: maxEventBytes,
+		regs: map[string]*registration{}, index: match.NewShared()}
 }
 
 // post queues a message for run, in order, waiting while the inbox is full

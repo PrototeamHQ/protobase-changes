@@ -372,7 +372,7 @@ From the relay:
 
 From the service:
 
-- An event, one per transaction, in the CloudEvent shape of a pull, with an `app` attribute and an entry for each registration the transaction concerns. An entry holds the registration's `id`, the transaction's `cursor`, and its changes with their `subscriptions`. The relay passes the cursor on to the page unread. Bundles that go at a tick go together in one event of the latest transaction among them.
+- An event, one per transaction, in the CloudEvent shape of a pull, with an `app` attribute and an entry for each registration the transaction concerns. An entry holds the registration's `id`, the transaction's `cursor`, and its changes with their `subscriptions`. The relay passes the cursor on to the page unread. Bundles that go at a tick go together in one event of the latest transaction among them. An event is at most 16 MiB, half of what the relay reads of one message: entries that would make it larger go in further events of the same transaction.
 
   ```json
   { "specversion": "1.0", "id": "kR2vB8...", "source": "https://shop.example",
@@ -385,7 +385,7 @@ From the service:
           "subscriptions": [ { "id": 0, "effect": "update" } ] } ] } ] } }
   ```
 
-- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration). The registration ends, and the page reads again.
+- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration), or its entry alone would make an event larger than 16 MiB. The registration ends, and the page reads again.
 - `{"type": "revoked", "app", "id"}`: the app revoked the registration's session, before any change committed after the revocation. The registration ends.
 - `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`.
 

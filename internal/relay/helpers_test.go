@@ -74,6 +74,9 @@ type fakeRelay struct {
 func newRelay(t *testing.T, f *feed.Feed) *fakeRelay {
 	r := &fakeRelay{t: t}
 	r.w = newWorker("shop", f, func(_ context.Context, msg any) error {
+		if e, ok := msg.(encodedEvent); ok {
+			msg = decodeEvent(t, e)
+		}
 		r.sent = append(r.sent, msg)
 		return nil
 	}, time.Now)
@@ -133,4 +136,18 @@ func register(id string, more map[string]any) map[string]any {
 		m[k] = v
 	}
 	return m
+}
+
+// decodeEvent is e as the relay reads it.
+func decodeEvent(t *testing.T, e encodedEvent) Event {
+	t.Helper()
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Event
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

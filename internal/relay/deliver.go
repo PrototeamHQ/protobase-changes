@@ -49,12 +49,10 @@ func (w *worker) deliver(ctx context.Context) error {
 		if len(over) > 0 {
 			ids = w.sortedIDs()
 		}
-		if len(items) == 0 {
-			continue
-		}
-		if err := w.send(ctx, w.event(entry, items)); err != nil {
+		if err := w.sendEntries(ctx, entry, items); err != nil {
 			return err
 		}
+		ids = w.sortedIDs()
 	}
 	return w.flush(ctx, ids)
 }
@@ -231,10 +229,7 @@ func (w *worker) flush(ctx context.Context, ids []string) error {
 			last = entry
 		}
 	}
-	if len(items) == 0 {
-		return nil
-	}
-	return w.send(ctx, w.event(last, items))
+	return w.sendEntries(ctx, last, items)
 }
 
 // nextFlush is when the earliest bundle's held changes go; ok is false when
@@ -251,12 +246,12 @@ func (w *worker) nextFlush() (next time.Time, ok bool) {
 	return next, ok
 }
 
-// event is the event of entry's transaction with items.
-func (w *worker) event(entry *feed.Entry, items []Entry) Event {
-	return Event{
+// envelope is the attributes of the event of entry's transaction.
+func (w *worker) envelope(entry *feed.Entry) Envelope {
+	return Envelope{
 		SpecVersion: "1.0", ID: entry.ID, Source: w.feed.App.Issuer, Type: event.TransactionType,
 		Time: entry.Tx.CommitTime.UTC().Format(time.RFC3339Nano), DataContentType: "application/json",
-		App: w.app, Data: Data{Registrations: items},
+		App: w.app,
 	}
 }
 
