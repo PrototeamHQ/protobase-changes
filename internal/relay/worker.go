@@ -59,6 +59,10 @@ func (w *worker) post(ctx context.Context, m Message) error {
 // run takes the posted messages and sends the registrations their changes
 // until ctx ends or a send fails.
 func (w *worker) run(ctx context.Context) error {
+	// Reset for each wait while a bundle holds changes; a Reset drops a stale
+	// tick, so the timer needs no draining.
+	flushTimer := time.NewTimer(time.Hour)
+	defer flushTimer.Stop()
 	for {
 		// Taken before reading, so an append in between still wakes the wait.
 		changed := w.feed.Changed()
@@ -69,6 +73,11 @@ func (w *worker) run(ctx context.Context) error {
 		if len(w.waiting) > 0 {
 			ready = w.feed.Ready()
 		}
+		var flush <-chan time.Time
+		if at, ok := w.nextFlush(); ok {
+			flushTimer.Reset(at.Sub(w.now()))
+			flush = flushTimer.C
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -78,6 +87,7 @@ func (w *worker) run(ctx context.Context) error {
 				return err
 			}
 		case <-ready:
+		case <-flush:
 		}
 	}
 }

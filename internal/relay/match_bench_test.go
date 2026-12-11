@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pglogrepl"
 
@@ -26,7 +27,7 @@ func benchText(s string) change.Value { return change.Value{Kind: change.Text, T
 // their ids.
 func benchWorker(b *testing.B, subsOf func(page int) []string) (*worker, []string) {
 	b.Helper()
-	w := newWorker("shop", &feed.Feed{}, nil, nil)
+	w := newWorker("shop", &feed.Feed{}, nil, func() time.Time { return time.Unix(1000, 0) })
 	for page := range benchOnline {
 		for _, sub := range subsOf(page) {
 			var s token.Sub
@@ -37,7 +38,8 @@ func benchWorker(b *testing.B, subsOf func(page int) []string) (*worker, []strin
 			if err != nil {
 				b.Fatal(err)
 			}
-			r := &registration{id: fmt.Sprintf("r%05d", len(w.regs)), subs: subs, fields: []string{"id", "unread", "body"}}
+			r := &registration{id: fmt.Sprintf("r%05d", len(w.regs)), subs: subs, fields: []string{"id", "unread", "body"},
+				bundle: newBundle([]token.Sub{s})}
 			w.regs[r.id] = r
 			w.index.Add(r.id, r.subs)
 		}
@@ -89,6 +91,41 @@ func BenchmarkChannelMessage(b *testing.B) {
 					"channel_id": benchText("3"), "body": benchText("hi")}}}}
 		if items := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids); len(items) != benchOnline/10 {
 			b.Fatalf("%d items", len(items))
+		}
+	}
+}
+
+// BenchmarkChannelMessageWithBundledSidebars matches one message to a channel
+// as BenchmarkChannelMessage does, and the update of its channel's head,
+// which every page's sidebar follows bundled to once a second. Ten messages
+// come a second, so every tenth is a tick when the bundles go.
+func BenchmarkChannelMessageWithBundledSidebars(b *testing.B) {
+	w, ids := benchWorker(b, func(page int) []string {
+		return append(pageSubs(page),
+			`{"resource":"channel_heads","where":{"and":[{"eq":["organization_id",1]},{"in":["channel_id",[0,1,2,3,4,5,6,7,8,9]]}]},"every":1000,"key":["channel_id"]}`)
+	})
+	now := time.Unix(1000, 0)
+	w.now = func() time.Time { return now }
+	message := 0
+	for b.Loop() {
+		message++
+		head := change.Row{"channel_id": benchText("3"), "organization_id": benchText("1"), "last_message_id": benchText(fmt.Sprint(message))}
+		tx := &change.Transaction{Xid: uint32(message), CommitLSN: pglogrepl.LSN(message * 10), EndLSN: pglogrepl.LSN(message*10 + 8),
+			Changes: []change.Change{
+				{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
+					NewRow: change.Row{"id": benchText(fmt.Sprint(message)), "organization_id": benchText("1"),
+						"channel_id": benchText("3"), "body": benchText("hi")}},
+				{Table: change.Table{Schema: "public", Name: "channel_heads"}, Operation: change.Update,
+					OldRowKind: change.OldFull, OldRow: head, NewRow: head},
+			}}
+		now = now.Add(100 * time.Millisecond)
+		if items := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids); len(items) < benchOnline/10 {
+			b.Fatalf("%d items", len(items))
+		}
+		for _, id := range ids {
+			if r := w.regs[id]; r.bundle != nil {
+				r.bundle.flush(now)
+			}
 		}
 	}
 }

@@ -46,7 +46,7 @@ func (w *worker) deliver(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return w.flush(ctx, ids)
 }
 
 // projection is what a change shows to one set of fields from one side of
@@ -59,7 +59,8 @@ type projection struct {
 // items are what entry holds for the registrations ids that have not had it
 // yet, moving them past it: the changes each may read, in commit order,
 // found for all of them at once in the shared index. They come in the order
-// of ids, and leave out the registrations the entry concerns not at all.
+// of ids, and leave out the registrations the entry concerns not at all. A
+// registration with a bundle gets its changes now or later, by flush.
 func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 	due := 0
 	for _, id := range ids {
@@ -80,6 +81,9 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 	}
 
 	projected := map[projection]event.Change{}
+	// The name of the changed row by each set of key columns, which bundles
+	// that name rows alike share.
+	names := map[string]string{}
 	for i := range entry.Tx.Changes {
 		c := &entry.Tx.Changes[i]
 		resource, ok := event.Resource(c.Table)
@@ -88,6 +92,7 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 		}
 		w.hits = w.index.Match(resource, c, w.hits[:0])
 		clear(projected)
+		clear(names)
 		for start := 0; start < len(w.hits); {
 			end := start + 1
 			for end < len(w.hits) && w.hits[end].Owner == w.hits[start].Owner {
@@ -111,18 +116,84 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 				projected[key] = shown
 			}
 			shown.Subscriptions = tags
-			r.pending = append(r.pending, shown)
+			rc := rowChange{change: shown}
+			if r.bundle != nil {
+				columns := r.bundle.columns(resource)
+				name, ok := names[columns]
+				if !ok {
+					name = r.bundle.row(resource, c)
+					names[columns] = name
+				}
+				rc.row = name
+			}
+			r.pending = append(r.pending, rc)
 		}
 	}
 
+	now := w.now()
 	var items []Entry
 	for _, id := range ids {
-		if r := w.regs[id]; len(r.pending) > 0 {
-			items = append(items, Entry{ID: id, Cursor: entry.Cursor, Changes: r.pending})
-			r.pending = nil
+		r := w.regs[id]
+		if len(r.pending) == 0 {
+			continue
+		}
+		var out []event.Change
+		if r.bundle != nil {
+			out = r.bundle.take(entry, r.pending, now)
+		} else {
+			out = make([]event.Change, len(r.pending))
+			for i, c := range r.pending {
+				out[i] = c.change
+			}
+		}
+		r.pending = nil
+		if len(out) > 0 {
+			items = append(items, Entry{ID: id, Cursor: entry.Cursor, Changes: out})
 		}
 	}
 	return items
+}
+
+// flush sends, as one event, what the bundles of the registrations ids held
+// once their time came. The event is the latest transaction's that a bundle
+// holds a change of, and each entry carries the cursor of the latest one its
+// own bundle holds a change of.
+func (w *worker) flush(ctx context.Context, ids []string) error {
+	now := w.now()
+	var items []Entry
+	var last *feed.Entry
+	for _, id := range ids {
+		b := w.regs[id].bundle
+		if b == nil {
+			continue
+		}
+		changes, entry := b.flush(now)
+		if changes == nil {
+			continue
+		}
+		items = append(items, Entry{ID: id, Cursor: entry.Cursor, Changes: changes})
+		if last == nil || entry.Commit() > last.Commit() {
+			last = entry
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	return w.send(ctx, w.event(last, items))
+}
+
+// nextFlush is when the earliest bundle's held changes go; ok is false when
+// none holds any.
+func (w *worker) nextFlush() (next time.Time, ok bool) {
+	for _, r := range w.regs {
+		if r.bundle == nil {
+			continue
+		}
+		if at, held := r.bundle.due(); held && (!ok || at.Before(next)) {
+			next, ok = at, true
+		}
+	}
+	return next, ok
 }
 
 // event is the event of entry's transaction with items.

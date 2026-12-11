@@ -52,10 +52,15 @@ type claims struct {
 	Subs    []Sub   `json:"subs"`
 }
 
-// Sub is one subscription as a token lists it.
+// Sub is one subscription as a token lists it. Every and Key are for the
+// relay's registrations: send its changes at most once per Every
+// milliseconds, the latest change of each row, a row named by the values of
+// its Key columns.
 type Sub struct {
 	Resource string          `json:"resource"`
 	Where    json.RawMessage `json:"where"`
+	Every    int             `json:"every,omitempty"`
+	Key      []string        `json:"key,omitempty"`
 }
 
 // Subscriptions compiles subs into an index, each with its position as its

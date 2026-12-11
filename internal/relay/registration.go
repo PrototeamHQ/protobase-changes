@@ -2,12 +2,12 @@ package relay
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pglogrepl"
 
-	"github.com/PrototeamHQ/protobase-changes/internal/event"
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
 	"github.com/PrototeamHQ/protobase-changes/internal/match"
 	"github.com/PrototeamHQ/protobase-changes/internal/token"
@@ -22,6 +22,9 @@ type registration struct {
 	// fieldSet is fields as one text, by which registrations that read alike
 	// share a change's projection.
 	fieldSet string
+	// bundle holds its changes between sends when it asks for at most one
+	// send per interval; nil sends each transaction as it comes.
+	bundle *bundle
 	// sid is the session that revokes it, empty for an anonymous one.
 	sid string
 	// seen is the snapshot the page read, whose transactions it already has;
@@ -33,7 +36,7 @@ type registration struct {
 	// due is whether the transaction the worker matches is one it has not
 	// had, and pending its changes of it so far.
 	due     bool
-	pending []event.Change
+	pending []rowChange
 }
 
 // newRegistration checks a register message. reason says why it is
@@ -49,13 +52,22 @@ func newRegistration(m Message) (r *registration, reason string) {
 	if err != nil {
 		return nil, "a subscription names no resource"
 	}
+	for _, sub := range m.Subs {
+		if sub.Every < 0 || sub.Every > maxEvery {
+			return nil, "every must be 0 to 60000 milliseconds"
+		}
+		if slices.Contains(sub.Key, "") {
+			return nil, "a key column has no name"
+		}
+	}
 	if (m.Sid == "") == !m.Anonymous {
 		return nil, "a register names a sid or is anonymous, not both"
 	}
 	if (m.Snapshot == "") == (m.Cursor == "") {
 		return nil, "a register starts from a snapshot or a cursor, not both"
 	}
-	r = &registration{id: m.ID, subs: subs, fields: m.Fields, fieldSet: strings.Join(m.Fields, "\x00"), sid: m.Sid, cursor: m.Cursor}
+	r = &registration{id: m.ID, subs: subs, fields: m.Fields, fieldSet: strings.Join(m.Fields, "\x00"),
+		bundle: newBundle(m.Subs), sid: m.Sid, cursor: m.Cursor}
 	if m.Snapshot != "" {
 		seen, err := visibility.Parse(m.Snapshot)
 		if err != nil {

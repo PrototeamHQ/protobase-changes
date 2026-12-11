@@ -364,10 +364,11 @@ From the relay:
 - `fields` are the columns each change carries in `old` and `new`, besides its `key`; without them a change holds only the key, as a `thin` payload does.
 - `snapshot` is the `pg_current_snapshot()` text, `xmin:xmax:xip`, of the transaction the page read in. The registration gets each transaction the snapshot did not see: one whose xid is at or past `xmax`, or in `xip`. Unlike a WAL position read in the same transaction, this is exact: Postgres can make a transaction visible before one that committed earlier in the WAL.
 - `cursor` instead resumes after the cursor of an event, as a pull does.
+- A sub's `every`, 0 to 60,000 milliseconds, bundles the registration's changes, and its `key` lists its resource's key columns. The first change after a quiet `every` goes at once. What follows goes together at the next tick at least `every` after that send, as one entry: the latest change of each row its `key` columns name, in the order the rows first changed, with the latest transaction's cursor. A change of a row whose `key` columns it lacks goes as it came. Ticks fall on whole multiples of `every` on the clock, so the bundles of one interval go in one event. A live query that only shows that something changed, such as a sidebar, then hears at most once per `every` however busy its rows are. With several subs, the longest `every` counts.
 
 From the service:
 
-- An event, one per transaction, in the CloudEvent shape of a pull, with an `app` attribute and an entry for each registration the transaction concerns. An entry holds the registration's `id`, the transaction's `cursor`, and its changes with their `subscriptions`. The relay passes the cursor on to the page unread.
+- An event, one per transaction, in the CloudEvent shape of a pull, with an `app` attribute and an entry for each registration the transaction concerns. An entry holds the registration's `id`, the transaction's `cursor`, and its changes with their `subscriptions`. The relay passes the cursor on to the page unread. Bundles that go at a tick go together in one event of the latest transaction among them.
 
   ```json
   { "specversion": "1.0", "id": "kR2vB8...", "source": "https://shop.example",
