@@ -151,7 +151,7 @@ The config lists every app database to follow; unknown fields stop startup.
       "store": { "kind": "postgres", "url": "postgres://changes@db.internal/shop" },
       "functions_url": "http://shop.internal/api/functions",
       "quotas": { "changes_per_second": 5000, "connections": 200 },
-      "live": { "transaction_rows": 500, "transaction_tests": 1000000, "queries": 10000, "query_terms": 1000, "terms": 200000 }
+      "live": { "transaction_rows": 500, "transaction_tests": 1000000, "lag_seconds": 10, "queries": 10000, "query_terms": 1000, "terms": 200000 }
     }
   ]
 }
@@ -172,9 +172,10 @@ The config lists every app database to follow; unknown fields stop startup.
 - `quotas`: bounds on the app's share of a process that serves many apps, each unlimited when left out:
   - `changes_per_second`: the row changes its stream takes in per second, a second's worth at once. An app writing faster falls behind on its own and the other apps keep their pace. Postgres keeps its WAL meanwhile, so nothing is lost while the lag stays under `max_slot_wal_keep_size`; past it, the slot is invalidated, as [Running without it](#running-without-it) says.
   - `connections`: the consumers pulling its changes at once, over every transport; one more gets `429`.
-- `live`: bounds on the app's live queries on [the relay's connection](#the-relays-connection), each with a default. The first two bound the work one transaction makes for them: a live query past one ends with `gap`, and its page reads again, which costs less than the work it stops. The others bound the app's live queries at once, counted over every connection of the relay: a register past one is `refused`, with a reason that names the bound:
+- `live`: bounds on the app's live queries on [the relay's connection](#the-relays-connection), each with a default. The first three bound the work a transaction makes for them and how long it may wait: a live query past one ends with `gap`, and its page reads again, which costs less than the work it stops or the backlog it skips. The others bound the app's live queries at once, counted over every connection of the relay: a register past one is `refused`, with a reason that names the bound:
   - `transaction_rows`, 500 when left out: the rows of one transaction one live query is sent. A live query that one transaction changes more of its rows of gets none of them.
   - `transaction_tests`, 1,000,000 when left out: the terms of live queries' conditions one transaction's changed rows are tested against, each test counting the terms of the conditions it tests, as `query_terms` counts them: a few hundredths of a second of work. Once matching a transaction reaches it, every live query of a table the rest of the transaction changes gets none of it. Only the live queries filed under a changed row's values are tested, so this takes many live queries that share their most selective value and that the rows do not meet, such as thousands of pages that require only the workspace.
+  - `lag_seconds`, 10 when left out: how long a transaction may wait for a live query that has not had it, from when the service took it in, or from when the live query registered, if later. A live query the service gets to later, such as while it matches a burst of the app's transactions, gets none of it. Once every live query behind has ended, the service skips the rest of the backlog rather than sending pages changes they would show late.
   - `queries`, 10,000 when left out: the app's live queries.
   - `query_terms`, 1,000 when left out: the terms of one live query. Each condition counts one, as does each value an `in` lists, each `key` column and each field it reads.
   - `terms`, 200,000 when left out: the terms of the app's live queries together, which the memory they take follows, about 500 bytes for each term. It must be at least `query_terms`.
@@ -388,7 +389,7 @@ From the service:
           "subscriptions": [ { "id": 0, "effect": "update" } ] } ] } ] } }
   ```
 
-- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration), or its entry alone would make an event larger than 16 MiB. The registration ends, and the page reads again.
+- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration) or waited longer for it than their `lag_seconds`, or its entry alone would make an event larger than 16 MiB. The registration ends, and the page reads again.
 - `{"type": "revoked", "app", "id"}`: the app revoked the registration's session, before any change committed after the revocation. The registration ends.
 - `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a sub with nothing to look it up by, as [Efficient live queries](#efficient-live-queries) says, a live query past the app's [`live` bounds](#configuration), a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`. A register is also refused at once while earlier registers of its app wait to be applied that the relay sent in 8 MiB, tens of thousands of a page's, such as while the service matches a large transaction of the app, so one app's backlog holds up none of the other apps on the connection; it may register again after a moment. An unregister is never refused.
 

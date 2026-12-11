@@ -1,6 +1,9 @@
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // Live bounds the work the relay's live queries of an app make the process
 // do; a bound left out takes its default.
@@ -14,6 +17,10 @@ type Live struct {
 	// terms of the conditions it tests: past it, every live query of a table
 	// the rest of the transaction changes ends with gap.
 	TransactionTests *int `json:"transaction_tests"`
+	// LagSeconds bounds how long a transaction the feed holds waits for a
+	// live query that has not had it: a live query the service got to no
+	// sooner ends with gap, and its page reads again.
+	LagSeconds *int `json:"lag_seconds"`
 	// Queries bounds the app's live queries at once, across every relay
 	// connection: a register past it is refused.
 	Queries *int `json:"queries"`
@@ -29,6 +36,7 @@ type Live struct {
 const (
 	DefaultTransactionRows  = 500
 	DefaultTransactionTests = 1000000
+	DefaultLagSeconds       = 10
 	DefaultQueries          = 10000
 	DefaultQueryTerms       = 1000
 	DefaultTerms            = 200000
@@ -39,6 +47,11 @@ func (l Live) Rows() int { return orDefault(l.TransactionRows, DefaultTransactio
 
 // Tests is TransactionTests, or its default.
 func (l Live) Tests() int { return orDefault(l.TransactionTests, DefaultTransactionTests) }
+
+// Lag is LagSeconds, or its default.
+func (l Live) Lag() time.Duration {
+	return time.Duration(orDefault(l.LagSeconds, DefaultLagSeconds)) * time.Second
+}
 
 // MaxQueries is Queries, or its default.
 func (l Live) MaxQueries() int { return orDefault(l.Queries, DefaultQueries) }
@@ -62,6 +75,9 @@ func (l Live) validate() error {
 	}
 	if v := l.TransactionTests; v != nil && *v < 1 {
 		return fmt.Errorf("live.transaction_tests must be at least 1")
+	}
+	if v := l.LagSeconds; v != nil && *v < 1 {
+		return fmt.Errorf("live.lag_seconds must be at least 1")
 	}
 	if v := l.Queries; v != nil && *v < 1 {
 		return fmt.Errorf("live.queries must be at least 1")
