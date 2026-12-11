@@ -267,8 +267,9 @@ SELECT pg_logical_emit_message(true, 'protobase_schema', '{"rename":{"schema":"p
 
 - `protobase_actor`: who made the changes that follow it.
 - `protobase_schema`: a schema change, in order with the rows around it, such as the column rename the archive reads.
+- `protobase_broadcast`: one [database broadcast](#database-broadcasts), `{"topic": "room:1", "event": "new", "payload": {...}, "private": true}`, as `realtime.send(payload, event, topic, private)` emits it.
 
-The content passes on unchanged as bytes; the payloads above are examples. Messages with other prefixes are skipped. A non-transactional `protobase_` message is skipped with a warning, since it arrives even when its transaction rolls back.
+The content of `protobase_actor` and `protobase_schema` passes on unchanged as bytes; the payloads above are examples. Messages with other prefixes are skipped. A non-transactional `protobase_` message is skipped with a warning, since it arrives even when its transaction rolls back.
 
 ## Pulling changes
 
@@ -430,6 +431,7 @@ The body is a token encrypted like a live token, so its secrets stay sealed in t
 - `events`: [named events](#named-events).
 - `batch_size`: at most this many events per batch, 1 to 500, 100 by default. A batch holds whole transactions, so one large transaction can pass it.
 - `retry.tries`: how often a batch is sent before `at_limit` applies, 1 to 10, 10 by default. `retry.at_limit` is `pause` or `dead_letter`.
+- `relay`: makes it a [relay destination](#database-broadcasts), which publishes the database's broadcasts instead of sending events.
 
 Unknown fields refuse the set with `400`; a token that does not open, or a live token, gets `401`; an app without a `store` gets `404`.
 
@@ -457,6 +459,34 @@ A destination with a `function` posts each batch, signed the same way, to `funct
 - A JSON array of events: they go to the destination's `url` as the batch, under the same `webhook-id`. A destination without a `url` counts this as a failed try.
 
 Anything else, and a function that fails, is a failed try, and the next try calls the function again.
+
+### Database broadcasts
+
+A database broadcast is a transactional logical message with the prefix `protobase_broadcast`, sent in the transaction it belongs to, such as by `realtime.send()` or by `realtime.broadcast_changes()` from a trigger:
+
+```sql
+CREATE FUNCTION realtime.send(payload jsonb, event text, topic text, private boolean DEFAULT true) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_logical_emit_message(true, 'protobase_broadcast',
+    jsonb_build_object('topic', topic, 'event', event, 'payload', payload, 'private', private)::text);
+END $$;
+```
+
+Its content is a JSON object: `topic` and `event`, non-empty strings, `payload`, any JSON but null, and `private`, a boolean. Only a committed transaction's messages reach the stream, in commit order, and nothing is written to a table, so there is nothing to clean up. A relay destination publishes each one to the [relay](https://github.com/PrototeamHQ/protobase-realtime), which sends it to the sockets joined to its channel, so it reaches pages while the app sleeps:
+
+```json
+{ "name": "broadcasts",
+  "relay": { "url": "https://relay.internal/apps/shop/publish", "key": "<the app's API key at the relay>",
+             "prefixes": { "public": "public:", "private": "private:" } },
+  "retry": { "tries": 3, "at_limit": "dead_letter" } }
+```
+
+- `url` is the relay's publish command for the app, and `key` the API key it takes.
+- `prefixes` start the channel of a message, before its `topic`: `private` when it is private, `public` when it is not. A private message on topic `room:1` goes to `private:room:1`. Only the sockets the app let join that channel get it, so the app decides access once, when it lets a socket join; the service checks nothing per message. Both prefixes are set and neither starts the other, so no public topic's channel is ever a private topic's.
+- A relay destination takes no `url`, `function`, `secret`, `payload`, `subs` or `events` of its own. `batch_size` counts messages, and `retry` applies as below.
+
+Each message is one publish, in commit order, as the relay's command takes it: `channel`, `event` and `payload`. Its `id` derives from its transaction's, its place there and its channel, so a retried batch publishes each message under the same `id` again, and the relay sends none twice within its 10-minute window; a retry after that window can send a message again. A message whose content is not such an object is skipped. A message the relay refuses with `400` or `413`, such as one with a reserved event name, a payload that is not an object or one over the relay's `request_bytes`, is skipped too, since no retry could change it. Any other answer outside `2xx` fails the try.
 
 ### Retries
 
