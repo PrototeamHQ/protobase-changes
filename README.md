@@ -158,7 +158,7 @@ The config lists every app database to follow; unknown fields stop startup.
 - `listen`: the address the pull, destination and relay endpoints serve on.
 
 - `slot`: the logical replication slot, created with the `pgoutput` plugin on first start and reused after. A slot of that name with another plugin or on another database stops startup; it is never dropped. A slot Postgres invalidated is dropped and created again, as [Running without it](#running-without-it) says.
-- `publication`: must exist before startup.
+- `publication`: must exist before startup, as [Postgres requirements](#postgres-requirements) says.
 - Slot and publication names are lowercase letters, digits and underscores, up to 63 characters, not starting with a digit.
 - `tail_transactions`: how many of the latest committed transactions stay in memory.
 - `issuer`: the `iss` of the app's tokens, and the `source` of its events.
@@ -234,13 +234,13 @@ Tables are partitioned by the hour of `commit_time`. Once an hour, every table o
 
 - `wal_level = logical`, which takes a server restart.
 - A role with `REPLICATION` that may connect to the app database.
-- A publication of every change of all tables, created once by a superuser:
+- A publication of every change of the tables the app serves and of `changes.revocations`, created once by a superuser:
 
   ```sql
-  CREATE PUBLICATION protobase_changes FOR ALL TABLES;
+  CREATE PUBLICATION protobase_changes FOR TABLES IN SCHEMA public, TABLE changes.revocations;
   ```
 
-  Startup stops when it is missing or skips inserts, updates, deletes or truncates. Once it exists, Postgres refuses UPDATE and DELETE on a table without a primary key or another replica identity.
+  Add each other schema the app serves, such as `ALTER PUBLICATION protobase_changes ADD TABLES IN SCHEMA billing`; a schema's tables created later join on their own. Postgres sends the service every change of a published table whole, so leave out tables no consumer needs: Protobase's internal schemas `jobs` and `limits`, and the rest of `changes`, hold rows such as a job's payload that can run to megabytes. `FOR ALL TABLES` works too, and publishes them all. Startup stops when the publication is missing, skips inserts, updates, deletes or truncates, or leaves out `changes.revocations`. Once it exists, Postgres refuses UPDATE and DELETE on a published table without a primary key or another replica identity.
 - A role that may create the `changes` schema in each app database for `--migrate`. The service's role needs `USAGE` on the schema and `SELECT` on `changes.revocations` and `changes.app_migrations`, and the app's role `USAGE`, `INSERT` and `DELETE` on `changes.revocations` and `SELECT` on its `exp` column, which its expired-row delete reads. Grant them once after the first `--migrate` when they are other roles.
 - With a Postgres `store`, a role that may create the `changes` schema for `--migrate`, and read and write its tables after.
 

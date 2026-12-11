@@ -40,6 +40,13 @@ func TestStartupRefuses(t *testing.T) {
 		t.Fatalf("insert-only publication: %v", err)
 	}
 
+	exec(t, ctx, db, fmt.Sprintf("CREATE PUBLICATION %s_listed FOR TABLE %s", name, name))
+	t.Cleanup(func() { exec(t, context.Background(), db, "DROP PUBLICATION "+name+"_listed") })
+	app.Publication = name + "_listed"
+	if err := run(app); err == nil || !strings.Contains(err.Error(), "does not publish changes.revocations") {
+		t.Fatalf("publication without the revocations: %v", err)
+	}
+
 	exec(t, ctx, db, fmt.Sprintf("SELECT pg_create_logical_replication_slot('%s', 'test_decoding')", name))
 	app.Publication = name
 	if err := run(app); err == nil || !strings.Contains(err.Error(), "is not a logical pgoutput slot") {
