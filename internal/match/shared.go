@@ -50,6 +50,8 @@ type Shared struct {
 	owners    map[string][]*sharedEntry
 	// matches counts the matches made, each one's mark.
 	matches uint64
+	// tests counts the subscriptions the matches tested.
+	tests uint64
 }
 
 func NewShared() *Shared {
@@ -156,6 +158,7 @@ func (s *Shared) Match(resource string, c *change.Change, into []Owned) []Owned 
 		for e := range r.all {
 			into = append(into, Owned{Owner: e.owner, Tag: Tag{ID: e.sub.ID, Effect: Leave}})
 		}
+		s.tests += uint64(len(r.all))
 		return sortOwned(into, start)
 	}
 
@@ -167,6 +170,7 @@ func (s *Shared) Match(resource string, c *change.Change, into []Owned) []Owned 
 			return
 		}
 		e.mark = mark
+		s.tests++
 		if effect, ok := effectOf(e.sub.membership(before), e.sub.membership(after)); ok {
 			into = append(into, Owned{Owner: e.owner, Tag: Tag{ID: e.sub.ID, Effect: effect}})
 		}
@@ -186,6 +190,10 @@ func (s *Shared) Match(resource string, c *change.Change, into []Owned) []Owned 
 	}
 	return sortOwned(into, start)
 }
+
+// Tests counts the subscriptions Match tested, over all its matches: the
+// work it did, whether or not they matched.
+func (s *Shared) Tests() uint64 { return s.tests }
 
 func sortOwned(tags []Owned, start int) []Owned {
 	slices.SortFunc(tags[start:], func(a, b Owned) int { return cmp.Or(cmp.Compare(a.Owner, b.Owner), a.ID-b.ID) })

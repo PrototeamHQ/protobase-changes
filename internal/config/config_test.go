@@ -59,6 +59,23 @@ func TestParseQuotas(t *testing.T) {
 	}
 }
 
+func TestParseLive(t *testing.T) {
+	c, err := Parse(strings.NewReader(withApp(`"live": {"transaction_rows": 50, "transaction_tests": 2000}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := c.Apps[0].Live; l.Rows() != 50 || l.Tests() != 2000 {
+		t.Fatalf("live %+v", l)
+	}
+	c, err = Parse(strings.NewReader(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := c.Apps[0].Live; l.Rows() != DefaultTransactionRows || l.Tests() != DefaultTransactionTests {
+		t.Fatalf("live bounds left out are %d and %d, want the defaults", l.Rows(), l.Tests())
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
 	cases := map[string]string{
 		"unknown field": `{"apps": [], "extra": 1}`,
@@ -77,6 +94,9 @@ func TestParseRefuses(t *testing.T) {
 		"trailing }":    valid + `}`,
 		"slot digit":    strings.Replace(valid, `"slot": "protobase_changes"`, `"slot": "123"`, 1),
 		"store kind":    withApp(`"store": {"kind": "mysql", "url": "x"}`),
+		"live rows":     withApp(`"live": {"transaction_rows": 0}`),
+		"live tests":    withApp(`"live": {"transaction_tests": -1}`),
+		"live unknown":  withApp(`"live": {"rows": 5}`),
 		"store url":     withApp(`"store": {"kind": "postgres", "path": "/tmp/x"}`),
 		"store both":    withApp(`"store": {"kind": "sqlite", "path": "/tmp/x", "url": "postgres://x"}`),
 		"functions url": withApp(`"functions_url": "shop.internal/api/functions"`),

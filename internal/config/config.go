@@ -36,6 +36,8 @@ type App struct {
 	FunctionsURL string `json:"functions_url"`
 	// Quotas bound what the app may take of a process that serves many apps.
 	Quotas Quotas `json:"quotas"`
+	// Live bounds the work of the relay's live queries of the app.
+	Live Live `json:"live"`
 }
 
 // Quotas bound one app's share of the process; a quota left out is unlimited.
@@ -139,6 +141,9 @@ func (c Config) validate() error {
 		}
 		if q := app.Quotas.Connections; q != nil && *q < 1 {
 			return fmt.Errorf("config: app %q quotas.connections must be at least 1", app.Name)
+		}
+		if err := app.Live.validate(); err != nil {
+			return fmt.Errorf("config: app %q %w", app.Name, err)
 		}
 	}
 	return nil
