@@ -101,8 +101,8 @@ func (r *fakeRelay) post(msg map[string]any) {
 	if err != nil {
 		r.t.Fatalf("%s: %v", data, err)
 	}
-	if err := r.w.post(context.Background(), m); err != nil {
-		r.t.Fatal(err)
+	if !r.w.post(m, len(data)) {
+		r.t.Fatalf("%s was not queued", data)
 	}
 }
 
