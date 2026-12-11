@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -33,9 +34,11 @@ func TestEventsStayWithinTheirBoundAndAnEntryPastItEndsItsQuery(t *testing.T) {
 	expect(t, r.step())
 	long := change.Change{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
 		Key:    change.Row{"id": {Kind: change.Text, Text: "1"}},
-		NewRow: change.Row{"id": {Kind: change.Text, Text: "1"}, "body": {Kind: change.Text, Text: strings.Repeat("b", 200)}, "note": {Kind: change.Text, Text: strings.Repeat("n", 1500)}, "room": room}}
+		NewRow: change.Row{"id": {Kind: change.Text, Text: "1"}, "body": {Kind: change.Text, Text: strings.Repeat("b", 200)}, "note": {Kind: change.Text, Text: strings.Repeat("<", 400)}, "room": room}}
 	insert(f, 11, 110, long)
-	// Each of a, b and c's entries is about 500 bytes: two fit in one event, and wide's alone fits in none.
+	// Each of a, b and c's entries is about 500 bytes: two fit in one event.
+	// Wide's note holds 400 bytes that JSON escapes to 2,400, so its entry
+	// alone fits in none, though only its encoding shows it.
 	expect(t, r.step(), "a:11", "a:1", "b:11", "b:1", "gap wide", "c:11", "c:1")
 	for _, size := range sizes {
 		if size > r.w.maxEvent {
@@ -44,5 +47,27 @@ func TestEventsStayWithinTheirBoundAndAnEntryPastItEndsItsQuery(t *testing.T) {
 	}
 	if len(sizes) != 3 {
 		t.Errorf("sent %d messages, want two events and a gap", len(sizes))
+	}
+}
+
+func TestChangesSureToPassTheEventBoundEndTheQueryBeforeTheyAreEncoded(t *testing.T) {
+	f := newFeed(t, 10)
+	r := newRelay(t, f)
+	r.w.maxEvent = 1500
+	r.post(register("thin", map[string]any{"cursor": seal(f, 100)}))
+	r.post(register("wide", map[string]any{"cursor": seal(f, 100), "fields": []string{"body"}}))
+	expect(t, r.step())
+	// Each row alone fits; the three together do not.
+	var rows []change.Change
+	for i := range 3 {
+		id := change.Value{Kind: change.Text, Text: fmt.Sprint("w", i)}
+		rows = append(rows, change.Change{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
+			Key: change.Row{"id": id}, NewRow: change.Row{"id": id, "room": room, "body": {Kind: change.Text, Text: strings.Repeat("b", 600)}}})
+	}
+	insert(f, 11, 110, rows...)
+	entries, _ := f.Since(100)
+	items, over := r.w.items(entries[0], r.w.sortedIDs())
+	if len(items) != 1 || items[0].ID != "thin" || len(over) != 1 || over[0] != "wide" {
+		t.Fatalf("items %+v, over %v: want thin's entry, and wide over", items, over)
 	}
 }
