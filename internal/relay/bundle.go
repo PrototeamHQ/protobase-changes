@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
@@ -14,9 +15,11 @@ import (
 // bundle holds a registration's changes between its sends when its live
 // query asks to hear at most once per interval, as a sidebar that shows
 // which conversations have news needs no more: the first change after a
-// quiet interval goes at once, and what follows within the interval goes
-// together at its end, the latest change of each row, in the order the rows
-// first changed. A row is named by the key columns its subscription lists;
+// quiet interval goes at once, and what follows goes together at the next
+// tick of the interval at least an interval after that send, the latest
+// change of each row, in the order the rows first changed. Ticks fall on
+// whole intervals of the clock, so every bundle of one interval goes at
+// once, in one event, rather than each on a timer of its own. A row is named by the key columns its subscription lists;
 // a change of a row without them is held as it is.
 type bundle struct {
 	every time.Duration
@@ -56,6 +59,12 @@ type rowChange struct {
 	row    string
 }
 
+// columns are the key columns of resource as one text, by which bundles
+// that name its rows alike share a row's name.
+func (b *bundle) columns(resource string) string {
+	return strings.Join(b.keys[resource], "\x00")
+}
+
 // row names the row of c by the resource's key columns, as the row after
 // the change states them, or before it for a delete; empty when one lacks.
 func (b *bundle) row(resource string, c *change.Change) string {
@@ -84,7 +93,7 @@ func (b *bundle) row(resource string, c *change.Change) string {
 // holds them for flush and answers none.
 func (b *bundle) take(entry *feed.Entry, changes []rowChange, now time.Time) []event.Change {
 	if len(b.held) == 0 && !now.Before(b.next) {
-		b.next = now.Add(b.every)
+		b.next = tickAfter(now, b.every)
 		out := make([]event.Change, len(changes))
 		for i, c := range changes {
 			out[i] = c.change
@@ -142,6 +151,16 @@ func (b *bundle) flush(now time.Time) ([]event.Change, *feed.Entry) {
 	}
 	held, last := b.held, b.last
 	b.held, b.at, b.last = nil, map[string]int{}, nil
-	b.next = now.Add(b.every)
+	b.next = tickAfter(now, b.every)
 	return held, last
+}
+
+// tickAfter is the first whole interval of the clock at least every after now.
+func tickAfter(now time.Time, every time.Duration) time.Time {
+	earliest := now.Add(every)
+	tick := earliest.Truncate(every)
+	if tick.Before(earliest) {
+		tick = tick.Add(every)
+	}
+	return tick
 }

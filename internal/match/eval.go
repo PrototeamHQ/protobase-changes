@@ -50,8 +50,13 @@ func (c *Condition) eval(row view) truth {
 	switch c.op {
 	case opIn:
 		result := no
+		var r *read
 		for _, value := range c.values {
-			result = max(result, compareWith(opEq, value, v.Text))
+			if value.number != nil && r == nil {
+				read := readText(v.Text)
+				r = &read
+			}
+			result = max(result, compareRead(opEq, value, v.Text, r))
 		}
 		return result
 	case opBetween:
@@ -84,7 +89,12 @@ func combine(parts []*Condition, row view, decisive truth) truth {
 }
 
 func compareWith(op operator, c constant, text string) truth {
-	cmp, ok := c.compare(text)
+	return compareRead(op, c, text, nil)
+}
+
+// compareRead is compareWith of text read already, or not yet when r is nil.
+func compareRead(op operator, c constant, text string, r *read) truth {
+	cmp, ok := c.compareRead(text, r)
 	if !ok {
 		return unknown
 	}

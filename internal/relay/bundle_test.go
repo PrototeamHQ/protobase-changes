@@ -19,7 +19,7 @@ func edit(id, body string) change.Change {
 func TestABundledQueryHearsAtMostOncePerInterval(t *testing.T) {
 	f := newFeed(t, 10)
 	r := newRelay(t, f)
-	now := time.Unix(1000, 0)
+	now := time.Unix(1000, 250_000_000)
 	r.w.now = func() time.Time { return now }
 	r.post(register("r1", map[string]any{"cursor": seal(f, 100), "fields": []string{"body"},
 		"subs": []map[string]any{{"resource": "messages", "every": 1000, "key": []string{"id"}}}}))
@@ -32,10 +32,13 @@ func TestABundledQueryHearsAtMostOncePerInterval(t *testing.T) {
 	insert(f, 12, 120, edit("11", "first"))
 	insert(f, 13, 130, edit("11", "second"))
 	expect(t, r.step())
-	if at, ok := r.w.nextFlush(); !ok || !at.Equal(now.Add(time.Second)) {
+	// The first whole second at least a second after the send.
+	if at, ok := r.w.nextFlush(); !ok || !at.Equal(time.Unix(1002, 0)) {
 		t.Fatalf("next flush %v %v", at, ok)
 	}
-	now = now.Add(time.Second)
+	now = time.Unix(1001, 900_000_000)
+	expect(t, r.step())
+	now = time.Unix(1002, 0)
 	sent := r.step()
 	expect(t, sent, "r1:12", "r1:11", "r1:13")
 	entry := sent[0].(Event).Data.Registrations[0]

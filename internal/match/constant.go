@@ -2,6 +2,8 @@ package match
 
 import (
 	"bytes"
+	"cmp"
+	"strconv"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -16,6 +18,9 @@ import (
 type constant struct {
 	text   string
 	number *big.Rat
+	// integer is number when it is a whole number an int64 holds, which a
+	// column's integer text compares with without reading it as a fraction.
+	integer *int64
 }
 
 // decimal is the shape of a number in Postgres' text format, with an exponent
@@ -47,7 +52,12 @@ func parseConstant(raw json.RawMessage, ordered bool) (constant, error) {
 		if !ok {
 			return constant{}, fmt.Errorf("%w: number %s out of range", ErrCondition, v)
 		}
-		return constant{number: n}, nil
+		c := constant{number: n}
+		if n.IsInt() && n.Num().IsInt64() {
+			i := n.Num().Int64()
+			c.integer = &i
+		}
+		return c, nil
 	case bool:
 		if ordered {
 			return constant{}, fmt.Errorf("%w: a boolean has no order", ErrCondition)
@@ -63,8 +73,33 @@ func parseConstant(raw json.RawMessage, ordered bool) (constant, error) {
 // compare orders text against c. ok is false when the text is no number
 // while c is one.
 func (c constant) compare(text string) (int, bool) {
+	return c.compareRead(text, nil)
+}
+
+// read is a column's text as far as comparing with a number needs it: as a
+// whole number when it is one an int64 holds, which most keys are.
+type read struct {
+	integer   int64
+	isInteger bool
+}
+
+func readText(text string) read {
+	i, err := strconv.ParseInt(text, 10, 64)
+	return read{integer: i, isInteger: err == nil}
+}
+
+// compareRead is compare of text already read, so an IN reads its column once
+// for all its constants, or not yet when r is nil.
+func (c constant) compareRead(text string, r *read) (int, bool) {
 	if c.number == nil {
 		return strings.Compare(text, c.text), true
+	}
+	if r == nil {
+		read := readText(text)
+		r = &read
+	}
+	if c.integer != nil && r.isInteger {
+		return cmp.Compare(r.integer, *c.integer), true
 	}
 	n, ok := parseNumber(text)
 	if !ok {

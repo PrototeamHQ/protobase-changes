@@ -37,7 +37,7 @@ func (w *worker) deliver(ctx context.Context) error {
 	if err := w.dropRevoked(ctx); err != nil {
 		return err
 	}
-	ids := slices.Sorted(maps.Keys(w.regs))
+	ids := w.sortedIDs()
 	for _, entry := range entries {
 		items, over := w.items(entry, ids)
 		for _, id := range over {
@@ -47,7 +47,7 @@ func (w *worker) deliver(ctx context.Context) error {
 			}
 		}
 		if len(over) > 0 {
-			ids = slices.Sorted(maps.Keys(w.regs))
+			ids = w.sortedIDs()
 		}
 		if len(items) == 0 {
 			continue
@@ -102,6 +102,9 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 	fanout := cmp.Or(w.feed.App.LiveChangeQueries, defaultChangeQueries)
 	changes := map[string][]rowChange{}
 	projected := map[projection]event.Change{}
+	// The name of the changed row by each set of key columns, which bundles
+	// that name rows alike share.
+	names := map[string]string{}
 	for i := range entry.Tx.Changes {
 		c := &entry.Tx.Changes[i]
 		resource, ok := event.Resource(c.Table)
@@ -110,6 +113,7 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 		}
 		w.hits = w.index.Match(resource, c, w.hits[:0])
 		clear(projected)
+		clear(names)
 		wide := owners(w.hits) > fanout
 		for start := 0; start < len(w.hits); {
 			owner := w.hits[start].Owner
@@ -143,7 +147,13 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 			shown.Subscriptions = tags
 			rc := rowChange{change: shown}
 			if r.bundle != nil {
-				rc.row = r.bundle.row(resource, c)
+				columns := r.bundle.columns(resource)
+				name, ok := names[columns]
+				if !ok {
+					name = r.bundle.row(resource, c)
+					names[columns] = name
+				}
+				rc.row = name
 			}
 			changes[owner] = append(changes[owner], rc)
 		}
@@ -231,7 +241,7 @@ func (w *worker) lowest() (low pglogrepl.LSN) {
 
 // dropBelow ends the registrations that got to before floor with gap.
 func (w *worker) dropBelow(ctx context.Context, floor pglogrepl.LSN) error {
-	for _, id := range slices.Sorted(maps.Keys(w.regs)) {
+	for _, id := range slices.Clone(w.sortedIDs()) {
 		if w.regs[id].lsn >= floor {
 			continue
 		}
@@ -246,7 +256,7 @@ func (w *worker) dropBelow(ctx context.Context, floor pglogrepl.LSN) error {
 // dropRevoked ends the registrations whose session was revoked with revoked.
 func (w *worker) dropRevoked(ctx context.Context) error {
 	now := w.now()
-	for _, id := range slices.Sorted(maps.Keys(w.regs)) {
+	for _, id := range slices.Clone(w.sortedIDs()) {
 		sid := w.regs[id].sid
 		if sid == "" || !w.feed.Revoked.Revoked(sid, now) {
 			continue
@@ -268,4 +278,14 @@ func owners(hits []match.Owned) int {
 		}
 	}
 	return n
+}
+
+// sortedIDs are the placed registrations' ids in order, kept until one comes
+// or goes. A caller that drops registrations while it goes through them
+// goes through a copy.
+func (w *worker) sortedIDs() []string {
+	if w.ids == nil {
+		w.ids = slices.Sorted(maps.Keys(w.regs))
+	}
+	return w.ids
 }

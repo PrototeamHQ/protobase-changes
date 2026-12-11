@@ -31,6 +31,9 @@ type worker struct {
 	// index finds the subscriptions of every placed registration a change
 	// concerns.
 	index *match.Shared
+	// ids are the placed registrations' ids in order, nil once one comes or
+	// goes (sortedIDs).
+	ids []string
 	// hits is the index's answer for one change, kept to fill again.
 	hits []match.Owned
 	// waiting are the registrations to place once the feed is ready.
@@ -134,6 +137,7 @@ func (w *worker) drop(id string) {
 	}
 	delete(w.regs, id)
 	w.index.Remove(id)
+	w.ids = nil
 }
 
 func (w *worker) registered(id string) bool {
@@ -153,6 +157,7 @@ func (w *worker) place(ctx context.Context) error {
 		case placed:
 			w.regs[r.id] = r
 			w.index.Add(r.id, r.subs)
+			w.ids = nil
 		case gap:
 			err = w.notice(ctx, GapType, r.id, "")
 		case revoked:

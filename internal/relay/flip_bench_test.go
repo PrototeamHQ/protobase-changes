@@ -3,8 +3,11 @@ package relay
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pglogrepl"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
 	"github.com/PrototeamHQ/protobase-changes/internal/event"
@@ -95,6 +98,61 @@ func BenchmarkFlipShared(b *testing.B) {
 		items, _ := w.items(entry, ids)
 		if len(items) != flipOnline {
 			b.Fatalf("%d items", len(items))
+		}
+	}
+}
+
+// BenchmarkChannelMessage is the work of one message to a channel of the
+// whole workspace with 1,000 pages online: its insert, which the 100 pages
+// with the channel open follow, and its channel's head, which every page's
+// sidebar follows bundled to once a second, besides each page's own unread
+// rows.
+func BenchmarkChannelMessage(b *testing.B) {
+	text := func(s string) change.Value { return change.Value{Kind: change.Text, Text: s} }
+	w := newWorker("shop", &feed.Feed{}, nil, nil)
+	now := time.Unix(1000, 0)
+	w.now = func() time.Time { return now }
+	var ids []string
+	add := func(sub string, fields []string) {
+		var s token.Sub
+		if err := json.Unmarshal([]byte(sub), &s); err != nil {
+			b.Fatal(err)
+		}
+		subs, err := token.Compiled([]token.Sub{s})
+		if err != nil {
+			b.Fatal(err)
+		}
+		r := &registration{id: fmt.Sprintf("r%05d", len(ids)), subs: subs, fields: fields, bundle: newBundle([]token.Sub{s})}
+		w.regs[r.id] = r
+		w.index.Add(r.id, r.subs)
+		ids = append(ids, r.id)
+	}
+	for i := range flipOnline {
+		add(fmt.Sprintf(`{"resource":"unreads","where":{"and":[{"in":["organization_id",["o1"]]},{"eq":["user_id","u%d"]}]}}`, i), []string{"last_read_id", "mention_count"})
+		add(fmt.Sprintf(`{"resource":"messages","where":{"and":[{"in":["organization_id",["o1"]]},{"eq":["channel_id",%d]}]}}`, i%10), []string{"id", "body"})
+		add(`{"resource":"channel_heads","where":{"and":[{"in":["organization_id",["o1"]]},{"in":["channel_id",[0,1,2,3,4,5,6,7,8,9]]}]},"every":1000,"key":["channel_id"]}`, []string{"channel_id", "last_message_id"})
+	}
+	slices.Sort(ids)
+	message := 0
+	for b.Loop() {
+		message++
+		id := fmt.Sprint(message)
+		head := change.Row{"channel_id": text("3"), "organization_id": text("o1"), "last_message_id": text(id)}
+		tx := &change.Transaction{Xid: uint32(message), CommitLSN: pglogrepl.LSN(message * 10), EndLSN: pglogrepl.LSN(message*10 + 8), Changes: []change.Change{
+			{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
+				NewRow: change.Row{"id": text(id), "organization_id": text("o1"), "channel_id": text("3"), "body": text("hi")}},
+			{Table: change.Table{Schema: "public", Name: "channel_heads"}, Operation: change.Update, OldRowKind: change.OldFull, OldRow: head, NewRow: head},
+		}}
+		// Ten messages a second: every tenth a tick when the bundles go.
+		now = now.Add(100 * time.Millisecond)
+		items, _ := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids)
+		if len(items) < 100 {
+			b.Fatalf("%d items", len(items))
+		}
+		for _, id := range ids {
+			if r := w.regs[id]; r.bundle != nil {
+				r.bundle.flush(now)
+			}
 		}
 	}
 }
