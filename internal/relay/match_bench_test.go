@@ -72,7 +72,7 @@ func BenchmarkFlip(b *testing.B) {
 		for _, r := range w.regs {
 			r.lsn = 0
 		}
-		if items := w.items(entry, ids); len(items) != benchOnline {
+		if items, _ := w.items(entry, ids); len(items) != benchOnline {
 			b.Fatalf("%d items", len(items))
 		}
 	}
@@ -89,7 +89,7 @@ func BenchmarkChannelMessage(b *testing.B) {
 			Changes: []change.Change{{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
 				NewRow: change.Row{"id": benchText(fmt.Sprint(message)), "organization_id": benchText("1"),
 					"channel_id": benchText("3"), "body": benchText("hi")}}}}
-		if items := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids); len(items) != benchOnline/10 {
+		if items, _ := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids); len(items) != benchOnline/10 {
 			b.Fatalf("%d items", len(items))
 		}
 	}
@@ -119,7 +119,7 @@ func BenchmarkChannelMessageWithBundledSidebars(b *testing.B) {
 					OldRowKind: change.OldFull, OldRow: head, NewRow: head},
 			}}
 		now = now.Add(100 * time.Millisecond)
-		if items := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids); len(items) < benchOnline/10 {
+		if items, _ := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids); len(items) < benchOnline/10 {
 			b.Fatalf("%d items", len(items))
 		}
 		for _, id := range ids {
@@ -127,5 +127,39 @@ func BenchmarkChannelMessageWithBundledSidebars(b *testing.B) {
 				r.bundle.flush(now)
 			}
 		}
+	}
+}
+
+// BenchmarkWideTransaction matches one transaction that inserts 10,000
+// messages of the workspace against 1,000 pages whose conditions only the
+// workspace can look up, and none of which the rows meet. Without bounds
+// each row tests every page; under the default bounds, matching stops at a
+// million tests and those pages read again.
+func BenchmarkWideTransaction(b *testing.B) {
+	tx := &change.Transaction{Xid: 50, CommitLSN: 500, EndLSN: 508}
+	for i := range benchMembers {
+		tx.Changes = append(tx.Changes, change.Change{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
+			NewRow: change.Row{"id": benchText(fmt.Sprint(i)), "organization_id": benchText("1"), "author": benchText("u0")}})
+	}
+	entry := &feed.Entry{Tx: tx, Cursor: "c", ID: "i"}
+	for _, bounded := range []bool{false, true} {
+		b.Run(fmt.Sprintf("bounded=%v", bounded), func(b *testing.B) {
+			w, ids := benchWorker(b, func(page int) []string {
+				return []string{fmt.Sprintf(`{"resource":"messages","where":{"and":[{"eq":["organization_id",1]},{"neq":["author","u%d"]},{"gt":["id",%d]}]}}`, page, 1<<30)}
+			})
+			if !bounded {
+				w.feed.App.Live.TransactionTests = intPtr(1 << 40)
+			}
+			for b.Loop() {
+				b.StopTimer()
+				for _, id := range ids {
+					w.regs[id].lsn = 0
+					w.index.Remove(id)
+					w.index.Add(id, w.regs[id].subs)
+				}
+				b.StartTimer()
+				w.items(entry, ids)
+			}
+		})
 	}
 }

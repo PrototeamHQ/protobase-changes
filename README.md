@@ -150,7 +150,8 @@ The config lists every app database to follow; unknown fields stop startup.
       "relay_key_files": ["/run/secrets/shop_relay_key"],
       "store": { "kind": "postgres", "url": "postgres://changes@db.internal/shop" },
       "functions_url": "http://shop.internal/api/functions",
-      "quotas": { "changes_per_second": 5000, "connections": 200 }
+      "quotas": { "changes_per_second": 5000, "connections": 200 },
+      "live": { "transaction_rows": 500, "transaction_tests": 1000000 }
     }
   ]
 }
@@ -171,6 +172,9 @@ The config lists every app database to follow; unknown fields stop startup.
 - `quotas`: bounds on the app's share of a process that serves many apps, each unlimited when left out:
   - `changes_per_second`: the row changes its stream takes in per second, a second's worth at once. An app writing faster falls behind on its own and the other apps keep their pace. Postgres keeps its WAL meanwhile, so nothing is lost while the lag stays under `max_slot_wal_keep_size`; past it, the slot is invalidated, as [Running without it](#running-without-it) says.
   - `connections`: the consumers pulling its changes at once, over every transport; one more gets `429`.
+- `live`: bounds on the work one transaction makes for the app's live queries on [the relay's connection](#the-relays-connection), each with a default. A live query past one ends with `gap`, and its page reads again, which costs less than the work it stops:
+  - `transaction_rows`, 500 when left out: the rows of one transaction one live query is sent. A live query that one transaction changes more of its rows of gets none of them.
+  - `transaction_tests`, 1,000,000 when left out: how many times one transaction's changed rows are tested against live queries' conditions, about a tenth of a second of work. Once matching a transaction reaches it, every live query of a table the rest of the transaction changes gets none of it. Only the live queries filed under a changed row's values are tested, so this takes many live queries that share their most selective value and that the rows do not meet, such as thousands of pages that require only the workspace.
 
 ### Many apps
 
@@ -381,7 +385,7 @@ From the service:
           "subscriptions": [ { "id": 0, "effect": "update" } ] } ] } ] } }
   ```
 
-- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind. The registration ends, and the page reads again.
+- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration). The registration ends, and the page reads again.
 - `{"type": "revoked", "app", "id"}`: the app revoked the registration's session, before any change committed after the revocation. The registration ends.
 - `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`.
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pglogrepl"
 
+	"github.com/PrototeamHQ/protobase-changes/internal/change"
 	"github.com/PrototeamHQ/protobase-changes/internal/event"
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
 	"github.com/PrototeamHQ/protobase-changes/internal/match"
@@ -38,7 +39,16 @@ func (w *worker) deliver(ctx context.Context) error {
 	}
 	ids := w.sortedIDs()
 	for _, entry := range entries {
-		items := w.items(entry, ids)
+		items, over := w.items(entry, ids)
+		for _, id := range over {
+			w.drop(id)
+			if err := w.notice(ctx, GapType, id, ""); err != nil {
+				return err
+			}
+		}
+		if len(over) > 0 {
+			ids = w.sortedIDs()
+		}
 		if len(items) == 0 {
 			continue
 		}
@@ -61,7 +71,13 @@ type projection struct {
 // found for all of them at once in the shared index. They come in the order
 // of ids, and leave out the registrations the entry concerns not at all. A
 // registration with a bundle gets its changes now or later, by flush.
-func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
+//
+// over are the registrations, in order, that would take more work than the
+// app's live bounds: those the transaction changes more rows of than
+// Live.Rows, and, once matching it tested Live.Tests subscriptions, those of
+// a table the rest of it changes. They get none of the transaction, and
+// leave the index at once, so the rest of it tests them no more.
+func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []string) {
 	due := 0
 	for _, id := range ids {
 		r := w.regs[id]
@@ -77,14 +93,20 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 		due++
 	}
 	if due == 0 {
-		return nil
+		return nil, nil
 	}
+	rows, budget := w.feed.App.Live.Rows(), uint64(w.feed.App.Live.Tests())
+	tested := w.index.Tests()
 
 	projected := map[projection]event.Change{}
 	// The name of the changed row by each set of key columns, which bundles
 	// that name rows alike share.
 	names := map[string]string{}
 	for i := range entry.Tx.Changes {
+		if w.index.Tests()-tested > budget {
+			over = append(over, w.dueOn(entry.Tx.Changes[i:], ids)...)
+			break
+		}
 		c := &entry.Tx.Changes[i]
 		resource, ok := event.Resource(c.Table)
 		if !ok {
@@ -102,6 +124,11 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 			start = end
 			r := w.regs[hits[0].Owner]
 			if !r.due {
+				continue
+			}
+			if len(r.pending) == rows {
+				w.overBound(r)
+				over = append(over, r.id)
 				continue
 			}
 			tags := make([]match.Tag, len(hits))
@@ -131,7 +158,6 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 	}
 
 	now := w.now()
-	var items []Entry
 	for _, id := range ids {
 		r := w.regs[id]
 		if len(r.pending) == 0 {
@@ -151,7 +177,36 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 			items = append(items, Entry{ID: id, Cursor: entry.Cursor, Changes: out})
 		}
 	}
-	return items
+	slices.Sort(over)
+	return items, over
+}
+
+// overBound takes the due registration r out of the transaction being
+// matched and out of the index.
+func (w *worker) overBound(r *registration) {
+	r.due, r.pending = false, nil
+	w.index.Remove(r.id)
+}
+
+// dueOn takes the due registrations of ids with a subscription to a table
+// that changes changes out of the transaction being matched, as overBound
+// does, and returns them.
+func (w *worker) dueOn(changes []change.Change, ids []string) []string {
+	resources := map[string]bool{}
+	for i := range changes {
+		if resource, ok := event.Resource(changes[i].Table); ok {
+			resources[resource] = true
+		}
+	}
+	var out []string
+	for _, id := range ids {
+		r := w.regs[id]
+		if r.due && slices.ContainsFunc(r.subs, func(s match.Subscription) bool { return resources[s.Resource] }) {
+			w.overBound(r)
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // flush sends, as one event, what the bundles of the registrations ids held
