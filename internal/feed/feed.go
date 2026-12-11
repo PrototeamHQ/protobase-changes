@@ -26,6 +26,8 @@ type Entry struct {
 	Tx     *change.Transaction
 	Cursor string
 	ID     string
+	// At is when the feed took it in.
+	At time.Time
 }
 
 func (e *Entry) Commit() pglogrepl.LSN { return e.Tx.CommitLSN }
@@ -204,7 +206,7 @@ func (f *Feed) Append(tx *change.Transaction) {
 	f.signalReady()
 	// Under mu, so SnapshotStart never sees the floor of a drop the horizon
 	// does not know yet.
-	if dropped, ok := f.tail.Append(&Entry{Tx: tx, Cursor: f.Cursors.Seal(at), ID: f.Cursors.ID(at)}); ok {
+	if dropped, ok := f.tail.Append(&Entry{Tx: tx, Cursor: f.Cursors.Seal(at), ID: f.Cursors.ID(at), At: now}); ok {
 		f.horizon.drop(dropped.Tx.Xid)
 	}
 }

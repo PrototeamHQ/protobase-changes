@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const valid = `{"apps": [{"name": "shop", "database_url": "postgres://localhost/shop",
@@ -60,11 +61,11 @@ func TestParseQuotas(t *testing.T) {
 }
 
 func TestParseLive(t *testing.T) {
-	c, err := Parse(strings.NewReader(withApp(`"live": {"transaction_rows": 50, "transaction_tests": 2000, "queries": 3, "query_terms": 40, "terms": 90}`)))
+	c, err := Parse(strings.NewReader(withApp(`"live": {"transaction_rows": 50, "transaction_tests": 2000, "lag_seconds": 4, "queries": 3, "query_terms": 40, "terms": 90}`)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := c.Apps[0].Live; l.Rows() != 50 || l.Tests() != 2000 || l.MaxQueries() != 3 || l.MaxQueryTerms() != 40 || l.MaxTerms() != 90 {
+	if l := c.Apps[0].Live; l.Rows() != 50 || l.Tests() != 2000 || l.Lag() != 4*time.Second || l.MaxQueries() != 3 || l.MaxQueryTerms() != 40 || l.MaxTerms() != 90 {
 		t.Fatalf("live %+v", l)
 	}
 	c, err = Parse(strings.NewReader(valid))
@@ -72,7 +73,7 @@ func TestParseLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	if l := c.Apps[0].Live; l.Rows() != DefaultTransactionRows || l.Tests() != DefaultTransactionTests ||
-		l.MaxQueries() != DefaultQueries || l.MaxQueryTerms() != DefaultQueryTerms || l.MaxTerms() != DefaultTerms {
+		l.Lag() != DefaultLagSeconds*time.Second || l.MaxQueries() != DefaultQueries || l.MaxQueryTerms() != DefaultQueryTerms || l.MaxTerms() != DefaultTerms {
 		t.Fatalf("live bounds left out are %+v, want the defaults", l)
 	}
 }
@@ -98,6 +99,7 @@ func TestParseRefuses(t *testing.T) {
 		"live rows":                  withApp(`"live": {"transaction_rows": 0}`),
 		"live tests":                 withApp(`"live": {"transaction_tests": -1}`),
 		"live unknown":               withApp(`"live": {"rows": 5}`),
+		"live lag":                   withApp(`"live": {"lag_seconds": 0}`),
 		"live queries":               withApp(`"live": {"queries": 0}`),
 		"live query terms":           withApp(`"live": {"query_terms": 0}`),
 		"live terms below one query": withApp(`"live": {"terms": 999}`),

@@ -34,6 +34,9 @@ type registration struct {
 	cursor string
 	// lsn is where it got to in the feed, once placed.
 	lsn pglogrepl.LSN
+	// placedAt is when it was placed: the feed's transactions are due to it
+	// from then on, or from when the feed took them in, if later.
+	placedAt time.Time
 	// terms is what it counts toward its app's quota.
 	terms int
 	// due is whether the transaction the worker matches is one it has not
@@ -144,7 +147,7 @@ func (r *registration) place(f *feed.Feed, now time.Time) placement {
 		case !ok:
 			return gap
 		}
-		r.lsn = lsn
+		r.lsn, r.placedAt = lsn, now
 		return placed
 	}
 	// Open fails only with cursor.ErrInvalid, and Head with feed.ErrNotReady.
@@ -159,6 +162,6 @@ func (r *registration) place(f *feed.Feed, now time.Time) placement {
 	if at.Epoch != head.Epoch || at.LSN < f.Floor() {
 		return gap
 	}
-	r.lsn = at.LSN
+	r.lsn, r.placedAt = at.LSN, now
 	return placed
 }

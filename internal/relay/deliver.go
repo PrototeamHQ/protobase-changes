@@ -70,12 +70,14 @@ type projection struct {
 // of ids, and leave out the registrations the entry concerns not at all. A
 // registration with a bundle gets its changes now or later, by flush.
 //
-// over are the registrations, in order, that would take more work than the
-// app's live bounds: those the transaction changes more rows of than
-// Live.Rows, and, once matching it tested Live.Tests subscriptions, those of
-// a table the rest of it changes. They get none of the transaction, and
-// leave the index at once, so the rest of it tests them no more.
+// over are the registrations, in order, past the app's live bounds: those
+// the transaction has been due to for longer than Live.Lag, those it changes
+// more rows of than Live.Rows, and, once matching it tested Live.Tests
+// terms, those of a table the rest of it changes. They get none of the
+// transaction, and leave the index at once, so the rest of it tests them no
+// more.
 func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []string) {
+	now, lag := w.now(), w.feed.App.Live.Lag()
 	due := 0
 	for _, id := range ids {
 		r := w.regs[id]
@@ -87,11 +89,16 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 		if r.seen != nil && r.seen.Saw(entry.Tx.Xid) {
 			continue
 		}
+		if now.Sub(dueSince(entry, r)) > lag {
+			w.overBound(r)
+			over = append(over, id)
+			continue
+		}
 		r.due = true
 		due++
 	}
 	if due == 0 {
-		return nil, nil
+		return nil, over
 	}
 	rows, budget := w.feed.App.Live.Rows(), uint64(w.feed.App.Live.Tests())
 	tested := w.index.Tests()
@@ -155,7 +162,6 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 		}
 	}
 
-	now := w.now()
 	for _, id := range ids {
 		r := w.regs[id]
 		if len(r.pending) == 0 {
@@ -177,6 +183,15 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 	}
 	slices.Sort(over)
 	return items, over
+}
+
+// dueSince is when entry became due to r: when the feed took it in, or
+// when r was placed, if later.
+func dueSince(entry *feed.Entry, r *registration) time.Time {
+	if r.placedAt.After(entry.At) {
+		return r.placedAt
+	}
+	return entry.At
 }
 
 // overBound takes the due registration r out of the transaction being
