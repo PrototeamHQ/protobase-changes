@@ -43,6 +43,8 @@ type registration struct {
 	// had, and pending its changes of it so far.
 	due     bool
 	pending []rowChange
+	// pendingBytes is a lower bound of the bytes pending takes in an event.
+	pendingBytes int
 }
 
 // newRegistration checks a register message. reason says why it is

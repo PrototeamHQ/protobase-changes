@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,5 +167,41 @@ func BenchmarkWideTransaction(b *testing.B) {
 				w.items(entry, ids)
 			}
 		})
+	}
+}
+
+// BenchmarkLargeRows matches and sends one transaction of 20 rows of 1 MB
+// to 50 pages that read every row: their entries pass the 16 MiB of an
+// event, so each page ends with gap.
+func BenchmarkLargeRows(b *testing.B) {
+	tx := &change.Transaction{Xid: 50, CommitLSN: 500, EndLSN: 508}
+	for i := range 20 {
+		id := benchText(fmt.Sprint(i))
+		tx.Changes = append(tx.Changes, change.Change{Table: change.Table{Schema: "public", Name: "blobs"}, Operation: change.Insert,
+			Key: change.Row{"id": id}, NewRow: change.Row{"id": id, "tenant": benchText("1"), "data": benchText(strings.Repeat("x", 1<<20))}})
+	}
+	entry := &feed.Entry{Tx: tx, Cursor: "c", ID: "i", At: benchNow}
+	sub := token.Sub{Resource: "blobs", Where: json.RawMessage(`{"eq":["tenant",1]}`)}
+	subs, err := token.Compiled([]token.Sub{sub})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		w := newWorker("shop", &feed.Feed{}, NewQuota(config.Live{}), func(context.Context, any) error { return nil }, func() time.Time { return benchNow })
+		for page := range 50 {
+			r := &registration{id: fmt.Sprint("b", page), subs: subs, fields: []string{"data"}}
+			w.regs[r.id] = r
+			w.index.Add(r.id, r.subs)
+		}
+		items, over := w.items(entry, w.sortedIDs())
+		for _, id := range over {
+			w.drop(id)
+		}
+		if err := w.sendEntries(context.Background(), entry, items); err != nil {
+			b.Fatal(err)
+		}
+		if len(w.regs) != 0 {
+			b.Fatalf("%d pages still registered", len(w.regs))
+		}
 	}
 }

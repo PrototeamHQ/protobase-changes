@@ -70,10 +70,11 @@ type projection struct {
 // of ids, and leave out the registrations the entry concerns not at all. A
 // registration with a bundle gets its changes now or later, by flush.
 //
-// over are the registrations, in order, past the app's live bounds: those
-// the transaction has been due to for longer than Live.Lag, those it changes
-// more rows of than Live.Rows, and, once matching it tested Live.Tests
-// terms, those of a table the rest of it changes. They get none of the
+// over are the registrations, in order, past the app's live bounds or the
+// worker's bound of an event: those the transaction has been due to for
+// longer than Live.Lag, those it changes more rows of than Live.Rows, those
+// whose changes of it are sure to pass maxEvent, and, once matching it
+// tested Live.Tests terms, those of a table the rest of it changes. They get none of the
 // transaction, and leave the index at once, so the rest of it tests them no
 // more.
 func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []string) {
@@ -81,7 +82,7 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 	due := 0
 	for _, id := range ids {
 		r := w.regs[id]
-		r.due, r.pending = false, nil
+		r.due, r.pending, r.pendingBytes = false, nil, 0
 		if entry.Commit() <= r.lsn {
 			continue
 		}
@@ -103,7 +104,7 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 	rows, budget := w.feed.App.Live.Rows(), uint64(w.feed.App.Live.Tests())
 	tested := w.index.Tests()
 
-	projected := map[projection]event.Change{}
+	projected := map[projection]sizedChange{}
 	// The name of the changed row by each set of key columns, which bundles
 	// that name rows alike share.
 	names := map[string]string{}
@@ -144,11 +145,18 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 			key := projection{fields: r.fieldSet, wasIn: wasIn, isIn: isIn}
 			shown, ok := projected[key]
 			if !ok {
-				shown = event.Project(c, resource, tags, r.fields)
+				shown.change = event.Project(c, resource, tags, r.fields)
+				shown.size = shown.change.MinSize()
 				projected[key] = shown
 			}
-			shown.Subscriptions = tags
-			rc := rowChange{change: shown}
+			// Changes sure to make an entry past an event's bound go no further.
+			if r.pendingBytes += shown.size; r.pendingBytes > w.maxEvent {
+				w.overBound(r)
+				over = append(over, r.id)
+				continue
+			}
+			shown.change.Subscriptions = tags
+			rc := rowChange{change: shown.change}
 			if r.bundle != nil {
 				columns := r.bundle.columns(resource)
 				name, ok := names[columns]
@@ -194,10 +202,16 @@ func dueSince(entry *feed.Entry, r *registration) time.Time {
 	return entry.At
 }
 
+// sizedChange is a projected change, with the lower bound of its size.
+type sizedChange struct {
+	change event.Change
+	size   int
+}
+
 // overBound takes the due registration r out of the transaction being
 // matched and out of the index.
 func (w *worker) overBound(r *registration) {
-	r.due, r.pending = false, nil
+	r.due, r.pending, r.pendingBytes = false, nil, 0
 	w.index.Remove(r.id)
 }
 
