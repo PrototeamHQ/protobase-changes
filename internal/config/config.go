@@ -19,6 +19,14 @@ type App struct {
 	Publication string `json:"publication"`
 	// TailTransactions bounds how many committed transactions stay in memory.
 	TailTransactions int `json:"tail_transactions"`
+	// LiveTransactionRows bounds the rows of one transaction a relay's live
+	// query is sent: one that changes more of them ends the query with gap,
+	// so its page reads it again rather than take every row. 0 means 500.
+	LiveTransactionRows int `json:"live_transaction_rows"`
+	// LiveChangeQueries bounds the relay's live queries one changed row is
+	// sent to: when it concerns more of them, each ends with gap and reads
+	// again instead. 0 means 10,000.
+	LiveChangeQueries int `json:"live_change_queries"`
 	// Archive is optional: without it, nothing confirms the slot.
 	Archive *Archive `json:"archive"`
 	// Issuer is the iss every token of the app carries, and the source of its events.
@@ -113,6 +121,9 @@ func (c Config) validate() error {
 		}
 		if !identifier.MatchString(app.Publication) {
 			return fmt.Errorf("config: app %q publication must be 1 to 63 lowercase letters, digits or underscores, not starting with a digit", app.Name)
+		}
+		if app.LiveTransactionRows < 0 || app.LiveChangeQueries < 0 {
+			return fmt.Errorf("config: app %q live_transaction_rows and live_change_queries must not be negative", app.Name)
 		}
 		if app.TailTransactions < 1 {
 			return fmt.Errorf("config: app %q tail_transactions must be at least 1", app.Name)

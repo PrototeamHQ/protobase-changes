@@ -2,6 +2,7 @@ package relay
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pglogrepl"
@@ -15,8 +16,14 @@ import (
 // registration is one live query of a page, as the relay registered it.
 type registration struct {
 	id     string
-	subs   *match.Index
+	subs   []match.Subscription
 	fields []string
+	// fieldSet is fields as one text, which registrations that read alike
+	// share a change's projection by.
+	fieldSet string
+	// bundle holds its changes between sends when it asks for at most one
+	// send per interval; nil sends each transaction as it comes.
+	bundle *bundle
 	// sid is the session that revokes it, empty for an anonymous one.
 	sid string
 	// seen is the snapshot the page read, whose transactions it already has;
@@ -33,7 +40,7 @@ func newRegistration(m Message) (r *registration, reason string) {
 	if len(m.Subs) == 0 {
 		return nil, "subs lists no subscription"
 	}
-	subs, err := token.Subscriptions(m.Subs)
+	subs, err := token.Compiled(m.Subs)
 	if errors.Is(err, token.ErrConditions) {
 		return nil, "invalid conditions"
 	}
@@ -46,7 +53,8 @@ func newRegistration(m Message) (r *registration, reason string) {
 	if (m.Snapshot == "") == (m.Cursor == "") {
 		return nil, "a register starts from a snapshot or a cursor, not both"
 	}
-	r = &registration{id: m.ID, subs: subs, fields: m.Fields, sid: m.Sid, cursor: m.Cursor}
+	r = &registration{id: m.ID, subs: subs, fields: m.Fields, sid: m.Sid, cursor: m.Cursor, bundle: newBundle(m.Subs)}
+	r.fieldSet = strings.Join(m.Fields, "\x00")
 	if m.Snapshot != "" {
 		seen, err := visibility.Parse(m.Snapshot)
 		if err != nil {

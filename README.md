@@ -107,7 +107,7 @@ A `where` is one condition on the changed row, an object of one operator:
 
 - A value is a string, a number or a boolean. A number compares numerically, so `12.5` meets `12.50`; a string compares with the column's text byte by byte, as under the C collation; a boolean compares with `t` or `f`.
 - Null works as in a SQL `WHERE`: comparing with it is unknown, and only a condition that holds lets a row in. So `neq` never meets a null; add `{"is_null": column}` with `or` for that.
-- A subscription that requires a column to equal a value, through `eq` or `in` joined by `and` at its top, is found by a hash lookup of the changed row's value. Only the others are tested against every change of their resource, so tokens should lead with such an equality, as the access rule's `tenant_id` gives.
+- A subscription that requires a column to equal a value, through `eq` or `in` joined by `and` at its top, is found by a hash lookup of the changed row's value. Only the others are tested against every change of their resource. The relay's live queries share one index per app: each is looked up by the equality whose values the fewest live queries require when it registers, such as a page's person or channel rather than the workspace every page shares, so a changed row costs one lookup per indexed column rather than a test of every live query.
 
 Each change goes out once, with every subscription of the token it concerns and what it did there: `enter` when the row meets the conditions now and did not before, `update` when it meets them now, and `leave` when it met them and no longer does or was deleted. A truncate leaves every subscription to its table. A row's values show only where a subscription has the row in: an `enter` carries no old row and a `leave` no new row.
 
@@ -362,6 +362,7 @@ From the relay:
 - `fields` are the columns each change carries in `old` and `new`, besides its `key`; without them a change holds only the key, as a `thin` payload does.
 - `snapshot` is the `pg_current_snapshot()` text, `xmin:xmax:xip`, of the transaction the page read in. The registration gets each transaction the snapshot did not see: one whose xid is at or past `xmax`, or in `xip`. Unlike a WAL position read in the same transaction, this is exact: Postgres can make a transaction visible before one that committed earlier in the WAL.
 - `cursor` instead resumes after the cursor of an event, as a pull does.
+- A sub's `every` (milliseconds) and `key` (its resource's key columns) bundle the registration's changes: the first change after a quiet `every` goes at once, and what follows within it goes together at its end as one entry, the latest change of each row named by its `key` columns, with the latest transaction's cursor. A live query that only shows what changed, such as a sidebar, then hears at most once per `every` however busy its rows are.
 
 From the service:
 
@@ -378,7 +379,7 @@ From the service:
           "subscriptions": [ { "id": 0, "effect": "update" } ] } ] } ] } }
   ```
 
-- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind. The registration ends, and the page reads again.
+- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind. The registration ends, and the page reads again. It also ends a registration that would take more work than the app's bounds: one transaction changing more of its rows than `live_transaction_rows` (500), or one changed row concerning more registrations than `live_change_queries` (10,000), each of which then gets `gap` instead of the rows.
 - `{"type": "revoked", "app", "id"}`: the app revoked the registration's session, before any change committed after the revocation. The registration ends.
 - `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`.
 

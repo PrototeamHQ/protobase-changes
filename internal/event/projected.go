@@ -20,14 +20,20 @@ func Projected(tx *change.Transaction, subs *match.Index, fields []string) []Cha
 		if len(tags) == 0 {
 			continue
 		}
-		key, oldRow, newRow := visible(&tx.Changes[i], tags)
-		out = append(out, Change{
-			Resource: resource, Operation: c.Operation, Key: values(key),
-			OldRow: values(project(oldRow, fields)), NewRow: values(project(newRow, fields)),
-			Subscriptions: tags,
-		})
+		out = append(out, Project(&tx.Changes[i], resource, tags, fields))
 	}
 	return out
+}
+
+// Project is the change c of a row of resource as the subscriptions tags
+// may read it, as Projected gives it.
+func Project(c *change.Change, resource string, tags []match.Tag, fields []string) Change {
+	key, oldRow, newRow := visible(c, tags)
+	return Change{
+		Resource: resource, Operation: c.Operation, Key: values(key),
+		OldRow: values(project(oldRow, fields)), NewRow: values(project(newRow, fields)),
+		Subscriptions: tags,
+	}
 }
 
 // project keeps the columns of row that fields names.

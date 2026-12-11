@@ -76,15 +76,12 @@ func (ix *Index) Has(resource string) bool { return ix.resources[resource] != ni
 // anchor finds an equality or IN that the whole condition requires: the
 // first one among the conditions joined by AND at its top.
 func anchor(c *Condition) (string, []constant, bool) {
-	if c == nil {
-		return "", nil, false
-	}
 	var in *Condition
-	for _, part := range conjuncts(c, nil) {
+	for _, part := range anchors(c) {
 		if part.op == opEq {
 			return part.column, part.values, true
 		}
-		if part.op == opIn && in == nil {
+		if in == nil {
 			in = part
 		}
 	}
@@ -92,6 +89,21 @@ func anchor(c *Condition) (string, []constant, bool) {
 		return "", nil, false
 	}
 	return in.column, in.values, true
+}
+
+// anchors are the equalities and INs among the conditions joined by AND at
+// the top of c, each of which the whole condition requires.
+func anchors(c *Condition) []*Condition {
+	if c == nil {
+		return nil
+	}
+	var out []*Condition
+	for _, part := range conjuncts(c, nil) {
+		if part.op == opEq || part.op == opIn {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func conjuncts(c *Condition, into []*Condition) []*Condition {
@@ -113,18 +125,8 @@ func (r *resource) candidates(rows ...*view) []*entry {
 	}
 	for _, column := range r.columns {
 		for _, row := range rows {
-			if row == nil {
-				continue
-			}
-			v, ok := row.get(column)
-			if !ok || v.Kind != change.Text {
-				continue
-			}
-			for _, e := range r.lookup[indexKey{column: column, text: v.Text}] {
-				found[e] = true
-			}
-			if n, ok := parseNumber(v.Text); ok {
-				for _, e := range r.lookup[indexKey{column: column, number: true, text: n.RatString()}] {
+			for _, key := range rowKeys(column, row) {
+				for _, e := range r.lookup[key] {
 					found[e] = true
 				}
 			}
@@ -136,4 +138,21 @@ func (r *resource) candidates(rows ...*view) []*entry {
 	}
 	slices.SortFunc(out, func(a, b *entry) int { return a.position - b.position })
 	return out
+}
+
+// rowKeys are the keys the row's value of column is looked up by: as text,
+// and as a number when it reads as one.
+func rowKeys(column string, row *view) []indexKey {
+	if row == nil {
+		return nil
+	}
+	v, ok := row.get(column)
+	if !ok || v.Kind != change.Text {
+		return nil
+	}
+	keys := []indexKey{{column: column, text: v.Text}}
+	if n, ok := parseNumber(v.Text); ok {
+		keys = append(keys, indexKey{column: column, number: true, text: n.RatString()})
+	}
+	return keys
 }
