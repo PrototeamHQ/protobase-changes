@@ -9,10 +9,21 @@
         ],
         "id": "r1",
         "sid": "s-r1",
-        "snapshot": "819:819:",
+        "snapshot": "1522:1522:",
         "subs": [
           {
-            "resource": "pcs_test_040853_602794016"
+            "resource": "pcs_test_232542_778286522",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
           }
         ],
         "type": "register"
@@ -22,20 +33,20 @@
       "from": "service",
       "message": {
         "specversion": "1.0",
-        "id": "vOFlh_R-yEI26Yu5fVa6Uw",
+        "id": "06JmFSr6qruQVom8h_NHnw",
         "source": "https://shop.example",
         "type": "protobase.changes.transaction",
-        "time": "2026-11-27T04:08:53.723879Z",
+        "time": "2026-12-11T23:25:43.066975Z",
         "datacontenttype": "application/json",
         "app": "shop",
         "data": {
           "registrations": [
             {
               "id": "r1",
-              "cursor": "1r-yly3RT3ZHfYP6jnVmXtsspomrAsFiEgX5jfBh41JPv0l6aFEjFQiDYl6jO47tZQ",
+              "cursor": "3UXpFuI_vTecjnDCcF67WWVif8X4PASFwetZh8Xnzh4F0SsT2GTH89J43xqOOMYB-A",
               "changes": [
                 {
-                  "resource": "pcs_test_040853_602794016",
+                  "resource": "pcs_test_232542_778286522",
                   "operation": "insert",
                   "key": {
                     "id": "1"
@@ -60,20 +71,20 @@
       "from": "service",
       "message": {
         "specversion": "1.0",
-        "id": "cE2IzS72zCAMtV1ARfgkxA",
+        "id": "VapQsQbuyB_p7jz-QmxY0w",
         "source": "https://shop.example",
         "type": "protobase.changes.transaction",
-        "time": "2026-11-27T04:08:53.726854Z",
+        "time": "2026-12-11T23:25:43.080516Z",
         "datacontenttype": "application/json",
         "app": "shop",
         "data": {
           "registrations": [
             {
               "id": "r1",
-              "cursor": "6i0cBOQCb9Jo8XprzPYCwzrBl_WvmzUH5TkG1UPhjAq6VJRKoXDyRGD5kQPSNQu2SQ",
+              "cursor": "qUxMsrJEsvbxY_26GFuTm3PFI9wxXiZI1MQwqGhgCav-RXegiDx1YBTTlXdP86vytA",
               "changes": [
                 {
-                  "resource": "pcs_test_040853_602794016",
+                  "resource": "pcs_test_232542_778286522",
                   "operation": "insert",
                   "key": {
                     "id": "2"
@@ -106,7 +117,7 @@
       "from": "relay",
       "message": {
         "app": "shop",
-        "cursor": "1r-yly3RT3ZHfYP6jnVmXtsspomrAsFiEgX5jfBh41JPv0l6aFEjFQiDYl6jO47tZQ",
+        "cursor": "3UXpFuI_vTecjnDCcF67WWVif8X4PASFwetZh8Xnzh4F0SsT2GTH89J43xqOOMYB-A",
         "fields": [
           "body"
         ],
@@ -114,7 +125,18 @@
         "sid": "s-r1",
         "subs": [
           {
-            "resource": "pcs_test_040853_602794016"
+            "resource": "pcs_test_232542_778286522",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
           }
         ],
         "type": "register"
@@ -124,20 +146,20 @@
       "from": "service",
       "message": {
         "specversion": "1.0",
-        "id": "cE2IzS72zCAMtV1ARfgkxA",
+        "id": "VapQsQbuyB_p7jz-QmxY0w",
         "source": "https://shop.example",
         "type": "protobase.changes.transaction",
-        "time": "2026-11-27T04:08:53.726854Z",
+        "time": "2026-12-11T23:25:43.080516Z",
         "datacontenttype": "application/json",
         "app": "shop",
         "data": {
           "registrations": [
             {
               "id": "r2",
-              "cursor": "6i0cBOQCb9Jo8XprzPYCwzrBl_WvmzUH5TkG1UPhjAq6VJRKoXDyRGD5kQPSNQu2SQ",
+              "cursor": "qUxMsrJEsvbxY_26GFuTm3PFI9wxXiZI1MQwqGhgCav-RXegiDx1YBTTlXdP86vytA",
               "changes": [
                 {
-                  "resource": "pcs_test_040853_602794016",
+                  "resource": "pcs_test_232542_778286522",
                   "operation": "insert",
                   "key": {
                     "id": "2"

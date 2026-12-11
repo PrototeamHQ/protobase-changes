@@ -163,3 +163,23 @@ func TestNumbersAreLookedUpByValue(t *testing.T) {
 		}
 	}
 }
+
+func TestLookedUp(t *testing.T) {
+	cases := map[string]bool{
+		`{"eq": ["channel_id", 3]}`:                                        true,
+		`{"in": ["channel_id", [3, 4]]}`:                                   true,
+		`{"and": [{"gt": ["n", 1]}, {"and": [{"eq": ["tenant_id", 7]}]}]}`: true,
+		`{"gt": ["n", 1]}`:                                                 false,
+		`{"or": [{"eq": ["channel_id", 3]}, {"eq": ["channel_id", 4]}]}`:   false,
+		`{"not": {"neq": ["channel_id", 3]}}`:                              false,
+		`{"is_null": "deleted_at"}`:                                        false,
+	}
+	for where, want := range cases {
+		if got := LookedUp(compile(t, where)); got != want {
+			t.Errorf("%s: %v, want %v", where, got, want)
+		}
+	}
+	if LookedUp(nil) {
+		t.Error("a subscription of every row is looked up")
+	}
+}

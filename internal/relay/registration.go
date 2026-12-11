@@ -2,6 +2,7 @@ package relay
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -52,6 +53,11 @@ func newRegistration(m Message) (r *registration, reason string) {
 	if err != nil {
 		return nil, "a subscription names no resource"
 	}
+	for _, sub := range subs {
+		if !match.LookedUp(sub.Where) {
+			return nil, unindexedReason(sub.Resource)
+		}
+	}
 	for _, sub := range m.Subs {
 		if sub.Every < 0 || sub.Every > maxEvery {
 			return nil, "every must be 0 to 60000 milliseconds"
@@ -76,6 +82,13 @@ func newRegistration(m Message) (r *registration, reason string) {
 		r.seen = &seen
 	}
 	return r, ""
+}
+
+// unindexedReason is why a live query of resource with no equality to look
+// it up by is refused, and how to make it one that is not.
+func unindexedReason(resource string) string {
+	return fmt.Sprintf("the live query of %s requires no column to equal a value, so every change of %s would be tested against it: "+
+		"start its where with eq or in, joined by and at the top, such as on the tenant, the person or the record the page shows", resource, resource)
 }
 
 // placement is where a registration starts in its app's feed.

@@ -101,6 +101,12 @@ func anchor(c *Condition) (string, []constant, bool) {
 	return in.column, in.values, true
 }
 
+// LookedUp reports whether a subscription of where is found by a lookup of
+// a changed row's value, rather than tested against every change of its
+// resource: whether where requires a column to equal a value, through eq or
+// in joined by and at its top.
+func LookedUp(where *Condition) bool { return len(anchors(where)) > 0 }
+
 // anchors are the equalities and INs among the conditions joined by AND at
 // the top of c, each of which the whole condition requires.
 func anchors(c *Condition) []*Condition {

@@ -43,13 +43,20 @@ func newFeed(t *testing.T, size int) *feed.Feed {
 	return f
 }
 
+// room is the column every test row of messages has, which the test live
+// queries require, as a live query requires its tenant.
+var room = change.Value{Kind: change.Text, Text: "r1"}
+
+// inRoom is where a test live query of messages requires its room.
+var inRoom = map[string]any{"eq": []any{"room", "r1"}}
+
 // insert appends transaction xid at lsn, of one insert into messages.
 func insert(f *feed.Feed, xid uint32, lsn pglogrepl.LSN, more ...change.Change) {
 	id := strconv.Itoa(int(xid))
 	f.Append(&change.Transaction{Xid: xid, CommitLSN: lsn, EndLSN: lsn + 8, Changes: append([]change.Change{
 		{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
 			Key:    change.Row{"id": {Kind: change.Text, Text: id}},
-			NewRow: change.Row{"id": {Kind: change.Text, Text: id}, "body": {Kind: change.Text, Text: "b" + id}}},
+			NewRow: change.Row{"id": {Kind: change.Text, Text: id}, "body": {Kind: change.Text, Text: "b" + id}, "room": room}},
 	}, more...)})
 }
 
@@ -131,7 +138,7 @@ func summary(sent []any) []string {
 
 func register(id string, more map[string]any) map[string]any {
 	m := map[string]any{"type": "register", "app": "shop", "id": id, "sid": "s9",
-		"subs": []map[string]any{{"resource": "messages"}}}
+		"subs": []map[string]any{{"resource": "messages", "where": inRoom}}}
 	for k, v := range more {
 		m[k] = v
 	}
