@@ -1,0 +1,197 @@
+//go:build load
+
+package load
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// phase is one load the noisy app puts on the service while the quiet app's
+// probe measures.
+type phase struct {
+	name string
+	run  func(ctx context.Context) string
+}
+
+// TestLoad runs each phase in turn and reports, for each, what the quiet app
+// saw and what the service took. It fails when the relay connection ends,
+// when a change of the quiet app never reaches the relay, or when one takes
+// longer than a second.
+func TestLoad(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	server := serverURL(t)
+	quietDB := newAppDB(t, ctx, server, "load_quiet", "CREATE TABLE items (id bigint PRIMARY KEY, tenant int NOT NULL, body text)")
+	noisyDB := newAppDB(t, ctx, server, "load_noisy", `CREATE TABLE items (id bigint PRIMARY KEY, tenant int NOT NULL, user_id int NOT NULL, body text);
+		CREATE TABLE blobs (id int PRIMARY KEY, tenant int NOT NULL, data text)`)
+	s := startService(t, []appDB{quietDB, noisyDB})
+	quiet, noisy := pool(t, ctx, quietDB), pool(t, ctx, noisyDB)
+
+	p := newProbe(quiet)
+	quietPages, noisyPages := newPages("quiet", quiet), newPages("noisy", noisy)
+	relay := dialRelay(t, ctx, s, p.heard, func(app, id string) {
+		if app == "quiet" {
+			quietPages.gap(id)
+			return
+		}
+		noisyPages.gap(id)
+	})
+	quietPages.relay, noisyPages.relay = relay, relay
+	go quietPages.rereadLoop(ctx)
+	go noisyPages.rereadLoop(ctx)
+	quietPages.openPage(ctx, "q", mustSnapshot(t, ctx, quiet), []string{"body"}, sub("items", eq("tenant", 1)))
+	probeCtx, stopProbe := context.WithCancel(ctx)
+	probeErr := make(chan error, 1)
+	go func() { probeErr <- p.run(probeCtx) }()
+	defer func() {
+		stopProbe()
+		if err := <-probeErr; err != nil {
+			t.Error(err)
+		}
+	}()
+	// The first probes reach the relay once the service has caught up.
+	wait(ctx, 3*time.Second)
+	p.take()
+	relay.take()
+	s.stats.takePeak()
+
+	report := newReport()
+	for _, ph := range phases(t, noisy, noisyPages) {
+		cpu, start := s.stats.cpu(), time.Now()
+		note := ph.run(ctx)
+		// Changes already in flight settle before the phase is measured.
+		wait(ctx, 3*time.Second)
+		elapsed := time.Since(start)
+		counts, sizes := relay.take()
+		r := row{phase: ph.name, note: note, probe: p.take(), counts: counts, sizes: sizes,
+			peak: s.stats.takePeak(), cpu: s.stats.cpu() - cpu, elapsed: elapsed}
+		report.add(r)
+		t.Log(r.String())
+		if r.probe.missing > 0 || r.probe.maxDelay > time.Second {
+			t.Errorf("%s: the quiet app missed %d changes and waited up to %s for one", ph.name, r.probe.missing, r.probe.maxDelay)
+		}
+		select {
+		case <-relay.ended:
+			t.Fatalf("%s: the relay connection ended", ph.name)
+		default:
+		}
+	}
+	out := report.String()
+	t.Log("\n" + out)
+	if path := os.Getenv("PCS_LOAD_REPORT"); path != "" {
+		if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
+	exec := func(ctx context.Context, sql string) {
+		if _, err := noisy.Exec(ctx, sql); err != nil {
+			t.Errorf("%s: %v", sql[:min(len(sql), 80)], err)
+		}
+	}
+	// openUsers opens a page of each user from first, as a chat's member
+	// pages are, led by the tenant they share.
+	openUsers := func(ctx context.Context, prefix string, first, n int) {
+		snap := mustSnapshot(t, ctx, noisy)
+		for i := first; i < first+n; i++ {
+			pages.openPage(ctx, fmt.Sprint(prefix, i), snap, []string{"body"}, sub("items", and(eq("tenant", 1), eq("user_id", i))))
+		}
+	}
+	var nextID atomic.Int64
+	nextID.Store(10_000_000)
+	return []phase{
+		{"baseline", func(ctx context.Context) string {
+			wait(ctx, 5*time.Second)
+			return "nothing else runs"
+		}},
+		{"huge transaction", func(ctx context.Context) string {
+			openUsers(ctx, "u", 0, 1000)
+			wait(ctx, 2*time.Second)
+			exec(ctx, "INSERT INTO items SELECT g, 1, g % 1000, repeat('x', 100) FROM generate_series(1, 1000000) g")
+			wait(ctx, 10*time.Second)
+			pages.closeAll(ctx)
+			return "1,000 pages, each of one user, then one transaction inserts 1,000,000 rows, 1,000 for each user"
+		}},
+		{"huge rows", func(ctx context.Context) string {
+			snap := mustSnapshot(t, ctx, noisy)
+			for i := range 50 {
+				pages.openPage(ctx, fmt.Sprint("b", i), snap, []string{"data"}, sub("blobs", eq("tenant", 1)))
+			}
+			wait(ctx, 2*time.Second)
+			exec(ctx, "INSERT INTO blobs SELECT g, 1, repeat(md5(g::text), 10000000 / 32) FROM generate_series(1, 20) g")
+			wait(ctx, 10*time.Second)
+			pages.closeAll(ctx)
+			return "50 pages of every blob, then one transaction inserts 20 rows of 10 MB"
+		}},
+		{"unindexed live queries", func(ctx context.Context) string {
+			snap := mustSnapshot(t, ctx, noisy)
+			for i := range 1000 {
+				pages.openPage(ctx, fmt.Sprint("x", i), snap, []string{"body"}, sub("items", map[string]any{"gt": []any{"id", i}}))
+			}
+			wait(ctx, 2*time.Second)
+			pages.closeAll(ctx)
+			return "1,000 pages whose only condition is a range"
+		}},
+		{"thousands of live queries", func(ctx context.Context) string {
+			openUsers(ctx, "m", 0, 12000)
+			wait(ctx, 2*time.Second)
+			n := flood(ctx, 4, 15*time.Second, func(ctx context.Context) error {
+				var rows []string
+				for range 10 {
+					rows = append(rows, fmt.Sprintf("(%d, 1, %d, 'w')", nextID.Add(1), nextID.Load()%12000))
+				}
+				_, err := noisy.Exec(ctx, "INSERT INTO items (id, tenant, user_id, body) VALUES "+strings.Join(rows, ","))
+				return err
+			})
+			return fmt.Sprintf("12,000 pages of one user each, then 4 writers commit %d transactions of 10 rows in 15 s", n)
+		}},
+		{"write flood", func(ctx context.Context) string {
+			n := flood(ctx, 16, 15*time.Second, func(ctx context.Context) error {
+				id := nextID.Add(1)
+				_, err := noisy.Exec(ctx, "INSERT INTO items (id, tenant, user_id, body) VALUES ($1, 1, $2, 'w')", id, id%12000)
+				return err
+			})
+			pages.closeAll(ctx)
+			return fmt.Sprintf("the pages stay open, and 16 writers commit %d one-row transactions in 15 s", n)
+		}},
+		{"register flood", func(ctx context.Context) string {
+			wait(ctx, 2*time.Second)
+			openUsers(ctx, "f", 0, 30000)
+			wait(ctx, 5*time.Second)
+			pages.closeAll(ctx)
+			return "30,000 registers sent at once"
+		}},
+	}
+}
+
+// flood runs write on writers connections for d, and returns how many succeeded.
+func flood(ctx context.Context, writers int, d time.Duration, write func(context.Context) error) int64 {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	var n atomic.Int64
+	done := make(chan struct{}, writers)
+	for range writers {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for ctx.Err() == nil {
+				if write(ctx) == nil {
+					n.Add(1)
+				}
+			}
+		}()
+	}
+	for range writers {
+		<-done
+	}
+	return n.Load()
+}
