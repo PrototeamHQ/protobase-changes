@@ -1,0 +1,94 @@
+package relay
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/jackc/pglogrepl"
+
+	"github.com/PrototeamHQ/protobase-changes/internal/change"
+	"github.com/PrototeamHQ/protobase-changes/internal/feed"
+	"github.com/PrototeamHQ/protobase-changes/internal/token"
+)
+
+// A chat of 10,000 members with 1,000 of them online. Each online page
+// follows its own unread rows and the messages of one of 10 channels, both
+// led by the workspace every page shares.
+const (
+	benchMembers = 10000
+	benchOnline  = 1000
+)
+
+func benchText(s string) change.Value { return change.Value{Kind: change.Text, Text: s} }
+
+// benchWorker is a worker with the online pages' registrations placed, and
+// their ids.
+func benchWorker(b *testing.B, subsOf func(page int) []string) (*worker, []string) {
+	b.Helper()
+	w := newWorker("shop", &feed.Feed{}, nil, nil)
+	for page := range benchOnline {
+		for _, sub := range subsOf(page) {
+			var s token.Sub
+			if err := json.Unmarshal([]byte(sub), &s); err != nil {
+				b.Fatal(err)
+			}
+			subs, err := token.Compiled([]token.Sub{s})
+			if err != nil {
+				b.Fatal(err)
+			}
+			r := &registration{id: fmt.Sprintf("r%05d", len(w.regs)), subs: subs, fields: []string{"id", "unread", "body"}}
+			w.regs[r.id] = r
+			w.index.Add(r.id, r.subs)
+		}
+	}
+	return w, w.sortedIDs()
+}
+
+func pageSubs(page int) []string {
+	return []string{
+		fmt.Sprintf(`{"resource":"unreads","where":{"and":[{"eq":["organization_id",1]},{"eq":["user_id","u%d"]}]}}`, page),
+		fmt.Sprintf(`{"resource":"messages","where":{"and":[{"eq":["organization_id",1]},{"eq":["channel_id",%d]}]}}`, page%10),
+	}
+}
+
+// BenchmarkFlip matches one transaction that updates every member's unread
+// row, such as marking a channel unread for the whole workspace.
+func BenchmarkFlip(b *testing.B) {
+	w, ids := benchWorker(b, pageSubs)
+	tx := &change.Transaction{Xid: 50, CommitLSN: 500, EndLSN: 508}
+	for i := range benchMembers {
+		row := func(unread string) change.Row {
+			return change.Row{"id": benchText(fmt.Sprint(i)), "organization_id": benchText("1"),
+				"user_id": benchText(fmt.Sprint("u", i)), "unread": benchText(unread)}
+		}
+		tx.Changes = append(tx.Changes, change.Change{Table: change.Table{Schema: "public", Name: "unreads"}, Operation: change.Update,
+			Key: row("f"), OldRowKind: change.OldFull, OldRow: row("f"), NewRow: row("t")})
+	}
+	entry := &feed.Entry{Tx: tx, Cursor: "c", ID: "i"}
+	for b.Loop() {
+		for _, r := range w.regs {
+			r.lsn = 0
+		}
+		if items := w.items(entry, ids); len(items) != benchOnline {
+			b.Fatalf("%d items", len(items))
+		}
+	}
+}
+
+// BenchmarkChannelMessage matches one message to a channel, which the 100
+// pages with that channel open follow.
+func BenchmarkChannelMessage(b *testing.B) {
+	w, ids := benchWorker(b, pageSubs)
+	message := 0
+	for b.Loop() {
+		message++
+		tx := &change.Transaction{Xid: uint32(message), CommitLSN: pglogrepl.LSN(message * 10), EndLSN: pglogrepl.LSN(message*10 + 8),
+			Changes: []change.Change{{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
+				NewRow: change.Row{"id": benchText(fmt.Sprint(message)), "organization_id": benchText("1"),
+					"channel_id": benchText("3"), "body": benchText("hi")}}}}
+		if items := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids); len(items) != benchOnline/10 {
+			b.Fatalf("%d items", len(items))
+		}
+	}
+}

@@ -31,14 +31,14 @@ const (
 	indeterminate
 )
 
-func (e *entry) membership(row *view) membership {
+func (s Subscription) membership(row *view) membership {
 	if row == nil {
 		return out
 	}
-	if e.Where == nil {
+	if s.Where == nil {
 		return in
 	}
-	switch e.Where.eval(*row) {
+	switch s.Where.eval(*row) {
 	case yes:
 		return in
 	case missing:

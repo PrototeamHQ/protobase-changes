@@ -62,6 +62,15 @@ type Sub struct {
 // id. A sub without a resource fails with ErrInvalid, and conditions that do
 // not compile with ErrConditions.
 func Subscriptions(subs []Sub) (*match.Index, error) {
+	out, err := Compiled(subs)
+	if err != nil {
+		return nil, err
+	}
+	return match.NewIndex(out), nil
+}
+
+// Compiled compiles subs as Subscriptions does, without indexing them.
+func Compiled(subs []Sub) ([]match.Subscription, error) {
 	out := make([]match.Subscription, len(subs))
 	for i, sub := range subs {
 		if sub.Resource == "" {
@@ -77,7 +86,7 @@ func Subscriptions(subs []Sub) (*match.Index, error) {
 		}
 		out[i].Where = where
 	}
-	return match.NewIndex(out), nil
+	return out, nil
 }
 
 // Decrypt opens a compact JWE of alg dir and enc A256GCM under any key of the

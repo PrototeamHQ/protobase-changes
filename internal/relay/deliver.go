@@ -10,6 +10,7 @@ import (
 
 	"github.com/PrototeamHQ/protobase-changes/internal/event"
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
+	"github.com/PrototeamHQ/protobase-changes/internal/match"
 )
 
 // deliver sends each transaction after where the registrations got to as
@@ -35,25 +36,35 @@ func (w *worker) deliver(ctx context.Context) error {
 	if err := w.dropRevoked(ctx); err != nil {
 		return err
 	}
-	ids := slices.Sorted(maps.Keys(w.regs))
+	ids := w.sortedIDs()
 	for _, entry := range entries {
-		e, ok := w.event(entry, ids)
-		if !ok {
+		items := w.items(entry, ids)
+		if len(items) == 0 {
 			continue
 		}
-		if err := w.send(ctx, e); err != nil {
+		if err := w.send(ctx, w.event(entry, items)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// event makes the event of entry for the registrations ids that have not
-// had it yet, moving them past it. ok is false when it concerns none.
-func (w *worker) event(entry *feed.Entry, ids []string) (e Event, ok bool) {
-	var items []Entry
+// projection is what a change shows to one set of fields from one side of
+// it, which every registration that reads it alike shares.
+type projection struct {
+	fields      string
+	wasIn, isIn bool
+}
+
+// items are what entry holds for the registrations ids that have not had it
+// yet, moving them past it: the changes each may read, in commit order,
+// found for all of them at once in the shared index. They come in the order
+// of ids, and leave out the registrations the entry concerns not at all.
+func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
+	due := 0
 	for _, id := range ids {
 		r := w.regs[id]
+		r.due, r.pending = false, nil
 		if entry.Commit() <= r.lsn {
 			continue
 		}
@@ -61,18 +72,66 @@ func (w *worker) event(entry *feed.Entry, ids []string) (e Event, ok bool) {
 		if r.seen != nil && r.seen.Saw(entry.Tx.Xid) {
 			continue
 		}
-		if changes := event.Projected(entry.Tx, r.subs, r.fields); len(changes) > 0 {
-			items = append(items, Entry{ID: id, Cursor: entry.Cursor, Changes: changes})
+		r.due = true
+		due++
+	}
+	if due == 0 {
+		return nil
+	}
+
+	projected := map[projection]event.Change{}
+	for i := range entry.Tx.Changes {
+		c := &entry.Tx.Changes[i]
+		resource, ok := event.Resource(c.Table)
+		if !ok {
+			continue
+		}
+		w.hits = w.index.Match(resource, c, w.hits[:0])
+		clear(projected)
+		for start := 0; start < len(w.hits); {
+			end := start + 1
+			for end < len(w.hits) && w.hits[end].Owner == w.hits[start].Owner {
+				end++
+			}
+			hits := w.hits[start:end]
+			start = end
+			r := w.regs[hits[0].Owner]
+			if !r.due {
+				continue
+			}
+			tags := make([]match.Tag, len(hits))
+			for j, hit := range hits {
+				tags[j] = hit.Tag
+			}
+			wasIn, isIn := event.Sides(tags)
+			key := projection{fields: r.fieldSet, wasIn: wasIn, isIn: isIn}
+			shown, ok := projected[key]
+			if !ok {
+				shown = event.Project(c, resource, tags, r.fields)
+				projected[key] = shown
+			}
+			shown.Subscriptions = tags
+			r.pending = append(r.pending, shown)
 		}
 	}
-	if len(items) == 0 {
-		return Event{}, false
+
+	var items []Entry
+	for _, id := range ids {
+		if r := w.regs[id]; len(r.pending) > 0 {
+			items = append(items, Entry{ID: id, Cursor: entry.Cursor, Changes: r.pending})
+			r.pending = nil
+		}
 	}
+	return items
+}
+
+// event is the event of entry's transaction with items.
+func (w *worker) event(entry *feed.Entry, items []Entry) Event {
 	return Event{
 		SpecVersion: "1.0", ID: entry.ID, Source: w.feed.App.Issuer, Type: event.TransactionType,
 		Time: entry.Tx.CommitTime.UTC().Format(time.RFC3339Nano), DataContentType: "application/json",
 		App: w.app, Data: Data{Registrations: items},
-	}, true
+	}
 }
 
 func (w *worker) lowest() (low pglogrepl.LSN) {
@@ -87,11 +146,11 @@ func (w *worker) lowest() (low pglogrepl.LSN) {
 
 // dropBelow ends the registrations that got to before floor with gap.
 func (w *worker) dropBelow(ctx context.Context, floor pglogrepl.LSN) error {
-	for _, id := range slices.Sorted(maps.Keys(w.regs)) {
+	for _, id := range w.sortedIDs() {
 		if w.regs[id].lsn >= floor {
 			continue
 		}
-		delete(w.regs, id)
+		w.drop(id)
 		if err := w.notice(ctx, GapType, id, ""); err != nil {
 			return err
 		}
@@ -102,15 +161,25 @@ func (w *worker) dropBelow(ctx context.Context, floor pglogrepl.LSN) error {
 // dropRevoked ends the registrations whose session was revoked with revoked.
 func (w *worker) dropRevoked(ctx context.Context) error {
 	now := w.now()
-	for _, id := range slices.Sorted(maps.Keys(w.regs)) {
+	for _, id := range w.sortedIDs() {
 		sid := w.regs[id].sid
 		if sid == "" || !w.feed.Revoked.Revoked(sid, now) {
 			continue
 		}
-		delete(w.regs, id)
+		w.drop(id)
 		if err := w.notice(ctx, RevokedType, id, ""); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// sortedIDs are the placed registrations' ids in order, kept until one comes
+// or goes. Dropping a registration leaves a slice it returned as it was, so a
+// caller may drop registrations while it goes through one.
+func (w *worker) sortedIDs() []string {
+	if w.ids == nil {
+		w.ids = slices.Sorted(maps.Keys(w.regs))
+	}
+	return w.ids
 }

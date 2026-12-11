@@ -157,3 +157,29 @@ func TestRefusedRegisters(t *testing.T) {
 	insert(f, 11, 110)
 	expect(t, r.step(), "ok:11")
 }
+
+func TestRegistrationsMatchedTogetherEachReadTheirOwnFieldsAndSides(t *testing.T) {
+	f := newFeed(t, 10)
+	r := newRelay(t, f)
+	where := func(id string) map[string]any { return map[string]any{"eq": []any{"id", id}} }
+	r.post(register("body", map[string]any{"cursor": seal(f, 100), "fields": []string{"body"},
+		"subs": []map[string]any{{"resource": "messages", "where": where("11")}}}))
+	r.post(register("both", map[string]any{"cursor": seal(f, 100), "fields": []string{"id", "body"},
+		"subs": []map[string]any{{"resource": "messages", "where": where("11")}}}))
+	r.post(register("thin", map[string]any{"cursor": seal(f, 100),
+		"subs": []map[string]any{{"resource": "messages", "where": where("11")}, {"resource": "messages", "where": where("12")}}}))
+	expect(t, r.step())
+	insert(f, 11, 110)
+	sent := r.step()
+	expect(t, sent, "body:11", "both:11", "thin:11")
+	entries := sent[0].(Event).Data.Registrations
+	if got := entries[0].Changes[0].NewRow; fmt.Sprint(got) != "map[body:b11]" {
+		t.Errorf("body read %v", got)
+	}
+	if got := entries[1].Changes[0].NewRow; fmt.Sprint(got) != "map[body:b11 id:11]" {
+		t.Errorf("both read %v", got)
+	}
+	if c := entries[2].Changes[0]; c.NewRow != nil || len(c.Subscriptions) != 1 || c.Subscriptions[0].ID != 0 {
+		t.Errorf("thin read %+v", c)
+	}
+}

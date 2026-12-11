@@ -2,10 +2,12 @@ package relay
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pglogrepl"
 
+	"github.com/PrototeamHQ/protobase-changes/internal/event"
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
 	"github.com/PrototeamHQ/protobase-changes/internal/match"
 	"github.com/PrototeamHQ/protobase-changes/internal/token"
@@ -15,8 +17,11 @@ import (
 // registration is one live query of a page, as the relay registered it.
 type registration struct {
 	id     string
-	subs   *match.Index
+	subs   []match.Subscription
 	fields []string
+	// fieldSet is fields as one text, by which registrations that read alike
+	// share a change's projection.
+	fieldSet string
 	// sid is the session that revokes it, empty for an anonymous one.
 	sid string
 	// seen is the snapshot the page read, whose transactions it already has;
@@ -25,6 +30,10 @@ type registration struct {
 	cursor string
 	// lsn is where it got to in the feed, once placed.
 	lsn pglogrepl.LSN
+	// due is whether the transaction the worker matches is one it has not
+	// had, and pending its changes of it so far.
+	due     bool
+	pending []event.Change
 }
 
 // newRegistration checks a register message. reason says why it is
@@ -33,7 +42,7 @@ func newRegistration(m Message) (r *registration, reason string) {
 	if len(m.Subs) == 0 {
 		return nil, "subs lists no subscription"
 	}
-	subs, err := token.Subscriptions(m.Subs)
+	subs, err := token.Compiled(m.Subs)
 	if errors.Is(err, token.ErrConditions) {
 		return nil, "invalid conditions"
 	}
@@ -46,7 +55,7 @@ func newRegistration(m Message) (r *registration, reason string) {
 	if (m.Snapshot == "") == (m.Cursor == "") {
 		return nil, "a register starts from a snapshot or a cursor, not both"
 	}
-	r = &registration{id: m.ID, subs: subs, fields: m.Fields, sid: m.Sid, cursor: m.Cursor}
+	r = &registration{id: m.ID, subs: subs, fields: m.Fields, fieldSet: strings.Join(m.Fields, "\x00"), sid: m.Sid, cursor: m.Cursor}
 	if m.Snapshot != "" {
 		seen, err := visibility.Parse(m.Snapshot)
 		if err != nil {

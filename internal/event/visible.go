@@ -11,11 +11,7 @@ import (
 // left nothing of where it went. A row that only left goes by its old key
 // when the WAL states it.
 func visible(c *change.Change, tags []match.Tag) (key, oldRow, newRow change.Row) {
-	wasIn, isIn := false, false
-	for _, tag := range tags {
-		wasIn = wasIn || tag.Effect != match.Enter
-		isIn = isIn || tag.Effect != match.Leave
-	}
+	wasIn, isIn := Sides(tags)
 	key, oldRow, newRow = c.Key, c.OldRow, c.NewRow
 	if !wasIn {
 		oldRow = nil
@@ -27,4 +23,15 @@ func visible(c *change.Change, tags []match.Tag) (key, oldRow, newRow change.Row
 		}
 	}
 	return key, oldRow, newRow
+}
+
+// Sides reports whether the row was in one of the subscriptions tags before
+// the change and is in one after it: all of tags that decides what of the
+// change they may read.
+func Sides(tags []match.Tag) (wasIn, isIn bool) {
+	for _, tag := range tags {
+		wasIn = wasIn || tag.Effect != match.Enter
+		isIn = isIn || tag.Effect != match.Leave
+	}
+	return wasIn, isIn
 }

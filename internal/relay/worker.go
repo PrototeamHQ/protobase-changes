@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
+	"github.com/PrototeamHQ/protobase-changes/internal/match"
 )
 
 // inboxSize bounds the messages a worker holds before it applies them; the
@@ -27,12 +28,21 @@ type worker struct {
 
 	// Only run touches these.
 	regs map[string]*registration
+	// index finds the subscriptions of every placed registration a change
+	// concerns.
+	index *match.Shared
+	// ids are the placed registrations' ids in order, nil once one comes or
+	// goes (sortedIDs).
+	ids []string
+	// hits is the index's answer for one change, kept to fill again.
+	hits []match.Owned
 	// waiting are the registrations to place once the feed is ready.
 	waiting []*registration
 }
 
 func newWorker(app string, f *feed.Feed, s send, now func() time.Time) *worker {
-	return &worker{app: app, feed: f, send: s, now: now, inbox: make(chan Message, inboxSize), regs: map[string]*registration{}}
+	return &worker{app: app, feed: f, send: s, now: now, inbox: make(chan Message, inboxSize), regs: map[string]*registration{},
+		index: match.NewShared()}
 }
 
 // post queues a message for run, in order, waiting while the inbox is full
@@ -101,7 +111,7 @@ func (w *worker) receive(ctx context.Context) error {
 // apply takes one message: a register waits to be placed, or is refused.
 func (w *worker) apply(ctx context.Context, m Message) error {
 	if m.Type == UnregisterType {
-		delete(w.regs, m.ID)
+		w.drop(m.ID)
 		w.waiting = slices.DeleteFunc(w.waiting, func(r *registration) bool { return r.id == m.ID })
 		return nil
 	}
@@ -114,6 +124,16 @@ func (w *worker) apply(ctx context.Context, m Message) error {
 	}
 	w.waiting = append(w.waiting, r)
 	return nil
+}
+
+// drop ends the placed registration of id, if there is one.
+func (w *worker) drop(id string) {
+	if _, ok := w.regs[id]; !ok {
+		return
+	}
+	delete(w.regs, id)
+	w.index.Remove(id)
+	w.ids = nil
 }
 
 func (w *worker) registered(id string) bool {
@@ -132,6 +152,8 @@ func (w *worker) place(ctx context.Context) error {
 			return nil
 		case placed:
 			w.regs[r.id] = r
+			w.index.Add(r.id, r.subs)
+			w.ids = nil
 		case gap:
 			err = w.notice(ctx, GapType, r.id, "")
 		case revoked:
