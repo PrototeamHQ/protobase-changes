@@ -48,7 +48,8 @@ type Batch struct {
 // dead-letters instead of pausing.
 type Letter struct {
 	BatchID string
-	// Events is the batch's body, a JSON array of CloudEvents.
+	// Events is the batch's body, a JSON array of CloudEvents, or of a relay
+	// destination's publications.
 	Events []byte
 	Error  string
 	Tried  int

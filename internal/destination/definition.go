@@ -49,6 +49,9 @@ type Definition struct {
 	// Tries bounds how often a batch is sent before AtLimit applies.
 	Tries   int
 	AtLimit AtLimit
+	// Relay, when set, makes it a relay destination, which publishes the
+	// database's broadcasts instead of sending events.
+	Relay *Relay
 	// digest identifies this exact definition, secret included.
 	digest [32]byte
 }
@@ -84,6 +87,7 @@ type definitionJSON struct {
 		Tries   int     `json:"tries"`
 		AtLimit AtLimit `json:"at_limit"`
 	} `json:"retry"`
+	Relay *relayJSON `json:"relay"`
 }
 
 var (
@@ -128,26 +132,17 @@ func parseDefinition(raw json.RawMessage) (*Definition, error) {
 		BatchSize: in.BatchSize, Tries: in.Retry.Tries, AtLimit: in.Retry.AtLimit,
 		digest: sha256.Sum256(raw),
 	}
+	if err := d.checkBatches(); err != nil {
+		return nil, err
+	}
+	if in.Relay != nil {
+		return d, d.readRelay(in)
+	}
 	if err := d.checkTarget(); err != nil {
 		return nil, err
 	}
 	if d.Payload != token.Thin && d.Payload != token.Raw {
 		return nil, fmt.Errorf("payload must be thin or raw")
-	}
-	if d.BatchSize == 0 {
-		d.BatchSize = defaultBatchSize
-	}
-	if d.BatchSize < 1 || d.BatchSize > maxBatchSize {
-		return nil, fmt.Errorf("batch_size must be 1 to %d", maxBatchSize)
-	}
-	if d.Tries == 0 {
-		d.Tries = maxTries
-	}
-	if d.Tries < 1 || d.Tries > maxTries {
-		return nil, fmt.Errorf("retry.tries must be 1 to %d", maxTries)
-	}
-	if d.AtLimit != Pause && d.AtLimit != DeadLetter {
-		return nil, fmt.Errorf("retry.at_limit must be pause or dead_letter")
 	}
 
 	subs := make([]match.Subscription, len(in.Subs))
@@ -176,11 +171,32 @@ func parseDefinition(raw json.RawMessage) (*Definition, error) {
 	return d, nil
 }
 
-// checkTarget checks the name, where batches go and how they are signed.
-func (d *Definition) checkTarget() error {
+// checkBatches checks the name, the batch size and the retries, filling in
+// their defaults.
+func (d *Definition) checkBatches() error {
 	if !namePattern.MatchString(d.Name) {
 		return fmt.Errorf("name must be 1 to 63 letters, digits, _ or -, starting with a letter")
 	}
+	if d.BatchSize == 0 {
+		d.BatchSize = defaultBatchSize
+	}
+	if d.BatchSize < 1 || d.BatchSize > maxBatchSize {
+		return fmt.Errorf("batch_size must be 1 to %d", maxBatchSize)
+	}
+	if d.Tries == 0 {
+		d.Tries = maxTries
+	}
+	if d.Tries < 1 || d.Tries > maxTries {
+		return fmt.Errorf("retry.tries must be 1 to %d", maxTries)
+	}
+	if d.AtLimit != Pause && d.AtLimit != DeadLetter {
+		return fmt.Errorf("retry.at_limit must be pause or dead_letter")
+	}
+	return nil
+}
+
+// checkTarget checks where batches go and how they are signed.
+func (d *Definition) checkTarget() error {
 	if d.URL == "" && d.Function == "" {
 		return fmt.Errorf("destination %q has no url and no function", d.Name)
 	}
