@@ -18,6 +18,11 @@ import (
 // again sends all at once.
 const maxQueuedBytes = 8 << 20
 
+// Unregisters are queued past maxQueuedBytes, by as many bytes again, as a
+// queue of registers may be followed by an unregister of each. An unregister
+// past that closes the connection, which ends every registration, since
+// dropping it would leave its registration in place.
+
 // busyReason is why a register to a worker that holds maxQueuedBytes is refused.
 const busyReason = "the app's earlier registers are still waiting to be applied: register again after a moment"
 
@@ -64,19 +69,20 @@ func newWorker(app string, f *feed.Feed, q *Quota, s send, now func() time.Time)
 }
 
 // post queues a message the relay sent in size bytes for run, in order, and
-// reports whether it did. It never waits: a register that would take the
-// queued registers past maxQueuedBytes is not queued. Every unregister is,
-// as it ends a registration the relay made: their number follows the
-// registers queued and the registrations held.
+// reports whether it did. It never waits: a message that would take the
+// queued messages past maxQueuedBytes is not queued, or for an unregister
+// past twice that.
 func (w *worker) post(m Message, size int) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if m.Type == RegisterType {
-		if w.queuedBytes+size > maxQueuedBytes {
-			return false
-		}
-		w.queuedBytes += size
+	limit := maxQueuedBytes
+	if m.Type == UnregisterType {
+		limit *= 2
 	}
+	if w.queuedBytes+size > limit {
+		return false
+	}
+	w.queuedBytes += size
 	w.queue = append(w.queue, m)
 	select {
 	case w.wake <- struct{}{}:

@@ -89,6 +89,10 @@ func Serve(ctx context.Context, c *websocket.Conn, apps map[string]App, now func
 		if w.post(m, len(data)) {
 			continue
 		}
+		if m.Type == UnregisterType {
+			c.Close(websocket.StatusTryAgainLater, "too many unregisters wait to be applied")
+			return
+		}
 		if send(ctx, Notice{Type: RefusedType, App: m.App, ID: m.ID, Reason: busyReason}) != nil {
 			return
 		}

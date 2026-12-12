@@ -210,7 +210,7 @@ func TestALiveQueryWithNothingToLookItUpByIsRefused(t *testing.T) {
 	}
 }
 
-func TestABusyWorkerRefusesRegistersAtOnceAndStillTakesUnregisters(t *testing.T) {
+func TestABusyWorkerRefusesRegistersAtOnceAndBoundsUnregisters(t *testing.T) {
 	f := newFeed(t, 10)
 	r := newRelay(t, f)
 	register := func(id string) Message {
@@ -226,8 +226,15 @@ func TestABusyWorkerRefusesRegistersAtOnceAndStillTakesUnregisters(t *testing.T)
 	if r.w.post(register("one too many"), 1) {
 		t.Fatal("a register past the queue was queued")
 	}
-	if !r.w.post(Message{Type: UnregisterType, App: "shop", ID: "r0"}, size) {
-		t.Fatal("an unregister was not queued")
+	// Unregisters are queued in as many bytes again, and no more.
+	unregister := Message{Type: UnregisterType, App: "shop", ID: "r0"}
+	for i := range maxQueuedBytes / size {
+		if !r.w.post(unregister, size) {
+			t.Fatalf("unregister %d of %d not queued", i, maxQueuedBytes/size)
+		}
+	}
+	if r.w.post(unregister, 1) {
+		t.Fatal("an unregister past its room was queued")
 	}
 	// Once the worker applied them, registers are queued again.
 	r.step()
