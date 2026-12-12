@@ -125,7 +125,7 @@ func BenchmarkChannelMessageWithBundledSidebars(b *testing.B) {
 					OldRowKind: change.OldFull, OldRow: head, NewRow: head},
 			}}
 		now = now.Add(100 * time.Millisecond)
-		if items, _ := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i", At: benchNow}, ids); len(items) < benchOnline/10 {
+		if items, _ := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i", At: now}, ids); len(items) < benchOnline/10 {
 			b.Fatalf("%d items", len(items))
 		}
 		for _, id := range ids {
