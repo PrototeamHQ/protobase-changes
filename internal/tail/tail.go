@@ -131,7 +131,8 @@ func (t *Tail[T]) Since(lsn pglogrepl.LSN) (items []T, ok bool) {
 
 // Through returns the commit of the last of the oldest items saw holds for,
 // up to the first it does not, or the floor when it does not hold for the
-// oldest: a position the tail holds every item after.
+// oldest: a position the tail holds every item after. It is never below the
+// floor, which Raise may have put above items the tail still holds.
 func (t *Tail[T]) Through(saw func(T) bool) pglogrepl.LSN {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -141,7 +142,7 @@ func (t *Tail[T]) Through(saw func(T) bool) pglogrepl.LSN {
 		if !saw(item) {
 			break
 		}
-		lsn = item.Commit()
+		lsn = max(lsn, item.Commit())
 	}
 	return lsn
 }

@@ -97,6 +97,23 @@ func TestSnapshotStartIsBeforeTheFirstTransactionTheSnapshotDidNotSee(t *testing
 	}
 }
 
+func TestSnapshotStartIsNotBelowAFloorTheStreamRaised(t *testing.T) {
+	f := startedFeed(t, 10)
+	f.Append(xact(11, 110))
+	// The stream resumes past 11, which the tail keeps, as after an idle
+	// position was confirmed that the feed's end did not reach.
+	if _, err := f.Resume(epoch, 200, 200); err != nil {
+		t.Fatal(err)
+	}
+	lsn, ok, _ := f.SnapshotStart(snapshot(t, "12:12:"))
+	if !ok || lsn != 200 {
+		t.Fatalf("got %v %v, want the raised floor", lsn, ok)
+	}
+	if _, ok := f.Since(lsn); !ok {
+		t.Fatal("the feed refused the start it gave")
+	}
+}
+
 func TestSnapshotStartAfterAResetNeedsTheNewStart(t *testing.T) {
 	f := startedFeed(t, 10)
 	f.Reset(200)

@@ -66,6 +66,38 @@ func TestRaiseRefusesWhatCameBefore(t *testing.T) {
 	}
 }
 
+func TestThroughStopsBeforeTheFirstItemSawDoesNotHoldFor(t *testing.T) {
+	tl := New[item](5, unbounded)
+	tl.Raise(100)
+	for _, l := range []item{110, 120, 130} {
+		tl.Append(l)
+	}
+	for last, want := range map[item]pglogrepl.LSN{100: 100, 120: 120, 130: 130} {
+		if got := tl.Through(func(i item) bool { return i <= last }); got != want {
+			t.Errorf("through %v: got %v, want %v", last, got, want)
+		}
+	}
+}
+
+func TestThroughStaysAtOrAboveARaisedFloor(t *testing.T) {
+	tl := New[item](5, unbounded)
+	tl.Append(110)
+	tl.Append(120)
+	// A stream that resumes past them raises the floor and keeps them.
+	tl.Raise(200)
+	all := func(item) bool { return true }
+	if got := tl.Through(all); got != 200 {
+		t.Fatalf("got %v, want the floor", got)
+	}
+	tl.Append(210)
+	if got := tl.Through(all); got != 210 {
+		t.Fatalf("got %v, want the newest", got)
+	}
+	if _, ok := tl.Since(tl.Through(all)); !ok {
+		t.Fatal("Since refused what Through returned")
+	}
+}
+
 func TestChangedClosesOnAppend(t *testing.T) {
 	tl := New[item](1, unbounded)
 	ch := tl.Changed()
