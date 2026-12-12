@@ -22,6 +22,9 @@ type phase struct {
 	// maxRise, when set, bounds how far the service's memory may rise over
 	// the phase above where it started.
 	maxRise int64
+	// noGap, when set, fails the phase when a live query of the noisy app
+	// ends with gap, as one does when matching falls behind.
+	noGap bool
 }
 
 // TestLoad runs each phase in turn and reports, for each, what the quiet app
@@ -84,6 +87,9 @@ func TestLoad(t *testing.T) {
 				t.Errorf("%s: the service's memory rose %d MiB, more than %d MiB", ph.name, rise>>20, ph.maxRise>>20)
 			}
 		}
+		if ph.noGap && counts["noisy gap"] > 0 {
+			t.Errorf("%s: %d live queries of the noisy app ended with gap", ph.name, counts["noisy gap"])
+		}
 		report.add(r)
 		t.Log(r.String())
 		if r.probe.missing > 0 || r.probe.maxDelay > time.Second {
@@ -120,6 +126,15 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 	}
 	var nextID atomic.Int64
 	nextID.Store(10_000_000)
+	// insertTen inserts 10 rows, each of one of 12,000 users.
+	insertTen := func(ctx context.Context) error {
+		var rows []string
+		for range 10 {
+			rows = append(rows, fmt.Sprintf("(%d, 1, %d, 'w')", nextID.Add(1), nextID.Load()%12000))
+		}
+		_, err := noisy.Exec(ctx, "INSERT INTO items (id, tenant, user_id, body) VALUES "+strings.Join(rows, ","))
+		return err
+	}
 	return []phase{
 		{name: "baseline", run: func(ctx context.Context) string {
 			wait(ctx, 5*time.Second)
@@ -158,17 +173,24 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			pages.closeAll(ctx)
 			return "1,000 pages whose only condition is a range"
 		}},
+		{name: "live queries on absent columns", noGap: true, run: func(ctx context.Context) string {
+			snap := mustSnapshot(t, ctx, noisy)
+			for i := range 100 {
+				subs := make([]map[string]any, 999)
+				for j := range subs {
+					subs[j] = sub("items", eq(fmt.Sprint("absent_", i*999+j), 1))
+				}
+				pages.openPage(ctx, fmt.Sprint("a", i), snap, []string{"body"}, subs...)
+			}
+			wait(ctx, 2*time.Second)
+			n := flood(ctx, 4, 15*time.Second, insertTen)
+			pages.closeAll(ctx)
+			return fmt.Sprintf("100 pages of 999 equalities each, on 99,900 columns the table lacks, then 4 writers commit %d transactions of 10 rows in 15 s", n)
+		}},
 		{name: "thousands of live queries", run: func(ctx context.Context) string {
 			openUsers(ctx, "m", 0, 12000)
 			wait(ctx, 2*time.Second)
-			n := flood(ctx, 4, 15*time.Second, func(ctx context.Context) error {
-				var rows []string
-				for range 10 {
-					rows = append(rows, fmt.Sprintf("(%d, 1, %d, 'w')", nextID.Add(1), nextID.Load()%12000))
-				}
-				_, err := noisy.Exec(ctx, "INSERT INTO items (id, tenant, user_id, body) VALUES "+strings.Join(rows, ","))
-				return err
-			})
+			n := flood(ctx, 4, 15*time.Second, insertTen)
 			return fmt.Sprintf("12,000 pages of one user each, then 4 writers commit %d transactions of 10 rows in 15 s", n)
 		}},
 		{name: "write flood", run: func(ctx context.Context) string {
