@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -129,6 +130,29 @@ func TestRegistersWaitForTheFeed(t *testing.T) {
 	}
 	insert(f, 11, 110)
 	expect(t, r.step(), "r1:11")
+}
+
+func TestARegisterFromASnapshotOutlastsTheDropOfWhatItSaw(t *testing.T) {
+	f := newFeed(t, 10)
+	for xid := uint32(11); xid <= 20; xid++ {
+		insert(f, xid, pglogrepl.LSN(10*xid))
+	}
+	r := newRelay(t, f)
+	r.post(register("x", map[string]any{"snapshot": "21:21:"}))
+	ctx := context.Background()
+	if err := r.w.receive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.w.place(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A transaction comes in before the registration first reads, and the
+	// full tail drops its oldest, which the snapshot saw.
+	insert(f, 21, 210)
+	if err := r.w.deliver(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, r.sent, "x:21")
 }
 
 func TestRefusedRegisters(t *testing.T) {

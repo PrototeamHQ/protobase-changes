@@ -129,6 +129,23 @@ func (t *Tail[T]) Since(lsn pglogrepl.LSN) (items []T, ok bool) {
 	return nil, true
 }
 
+// Through returns the commit of the last of the oldest items saw holds for,
+// up to the first it does not, or the floor when it does not hold for the
+// oldest: a position the tail holds every item after.
+func (t *Tail[T]) Through(saw func(T) bool) pglogrepl.LSN {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	lsn := t.floor
+	for i := range t.count {
+		item := t.ring[(t.head+i)%len(t.ring)]
+		if !saw(item) {
+			break
+		}
+		lsn = item.Commit()
+	}
+	return lsn
+}
+
 // Newest returns the last appended item; ok is false when there is none.
 func (t *Tail[T]) Newest() (item T, ok bool) {
 	t.mu.Lock()

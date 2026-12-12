@@ -251,9 +251,12 @@ func (f *Feed) Head() (cursor.Position, error) {
 }
 
 // SnapshotStart returns where a consumer that read the database at snapshot
-// s starts: at the floor, taking every transaction from there on that s did
-// not see. ok is false when s may not have seen a transaction the feed no
-// longer holds.
+// s starts: after the oldest transactions the feed holds that s saw, before
+// the first it did not, taking every transaction from there on that s did
+// not see. Starting there rather than at the floor, a consumer of a recent
+// snapshot is not left below the floor by the next transaction the tail
+// drops, nor reads again all the tail holds. ok is false when s may not have
+// seen a transaction the feed no longer holds.
 func (f *Feed) SnapshotStart(s visibility.Snapshot) (lsn pglogrepl.LSN, ok bool, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -263,7 +266,7 @@ func (f *Feed) SnapshotStart(s visibility.Snapshot) (lsn pglogrepl.LSN, ok bool,
 	if !f.horizon.sawAll(s) {
 		return 0, false, nil
 	}
-	return f.tail.Floor(), true, nil
+	return f.tail.Through(func(e *Entry) bool { return s.Saw(e.Tx.Xid) }), true, nil
 }
 
 // Since returns the transactions committed after lsn, oldest first. ok is
