@@ -55,6 +55,16 @@ func TestOpenSet(t *testing.T) {
 	if got := p.types("orders", deleted); len(got) != 0 {
 		t.Fatalf("a delete raised %v outside the event's operations", got)
 	}
+	cut := &change.Change{Operation: change.Update, Key: change.Row{"id": {Kind: change.Text, Text: "1"}}, TooLarge: true}
+	if got := p.types("orders", cut); len(got) != 1 {
+		t.Fatalf("a change cut to its key raised %v, want orders.paid, whose conditions it cannot test", got)
+	}
+	if got := p.types("orders", &change.Change{TooLarge: true}); len(got) != 1 {
+		t.Fatalf("a marker raised %v, want orders.paid", got)
+	}
+	if got := p.types("orders", &change.Change{Operation: change.Delete, TooLarge: true}); len(got) != 0 {
+		t.Fatalf("a delete cut to its key raised %v outside the event's operations", got)
+	}
 }
 
 func TestOpenSetRefuses(t *testing.T) {

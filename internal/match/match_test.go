@@ -163,3 +163,34 @@ func TestNumbersAreLookedUpByValue(t *testing.T) {
 		}
 	}
 }
+
+func TestLookedUp(t *testing.T) {
+	cases := map[string]bool{
+		`{"eq": ["channel_id", 3]}`:                                        true,
+		`{"in": ["channel_id", [3, 4]]}`:                                   true,
+		`{"and": [{"gt": ["n", 1]}, {"and": [{"eq": ["tenant_id", 7]}]}]}`: true,
+		`{"gt": ["n", 1]}`:                                                 false,
+		`{"or": [{"eq": ["channel_id", 3]}, {"eq": ["channel_id", 4]}]}`:   false,
+		`{"not": {"neq": ["channel_id", 3]}}`:                              false,
+		`{"is_null": "deleted_at"}`:                                        false,
+	}
+	for where, want := range cases {
+		if got := LookedUp(compile(t, where)); got != want {
+			t.Errorf("%s: %v, want %v", where, got, want)
+		}
+	}
+	if LookedUp(nil) {
+		t.Error("a subscription of every row is looked up")
+	}
+}
+
+func TestTermsCountEachConditionAndEachValueOfAnIn(t *testing.T) {
+	where := compile(t, `{"and": [{"eq": ["tenant_id", 7]}, {"or": [{"in": ["id", [1, 2, 3]]}, {"not": {"is_null": "x"}}]}]}`)
+	// and, eq, or, three values, not, is_null.
+	if n := Terms(where); n != 8 {
+		t.Fatalf("%d terms, want 8", n)
+	}
+	if Terms(nil) != 0 {
+		t.Fatal("a subscription of every row has terms")
+	}
+}

@@ -51,7 +51,7 @@ func feed(t *testing.T, msgs ...pglogrepl.Message) []*change.Transaction {
 
 func feedWith(t *testing.T, primaryKey PrimaryKey, msgs ...pglogrepl.Message) []*change.Transaction {
 	t.Helper()
-	d := New(quiet, primaryKey)
+	d := New(quiet, unlimited, primaryKey)
 	var txs []*change.Transaction
 	for _, m := range msgs {
 		tx, err := d.Decode(m)
@@ -219,7 +219,7 @@ func TestDefaultReplicaIdentityLeavesTheCatalogue(t *testing.T) {
 }
 
 func TestFailsWhenThePrimaryKeyCannotBeRead(t *testing.T) {
-	d := New(quiet, func(uint32) ([]string, error) { return nil, errors.New("connection refused") })
+	d := New(quiet, unlimited, func(uint32) ([]string, error) { return nil, errors.New("connection refused") })
 	if _, err := d.Decode(fullRelation()); err == nil {
 		t.Fatal("decoded a relation whose primary key could not be read")
 	}
@@ -233,7 +233,7 @@ func TestIgnoresNonTransactionalMessages(t *testing.T) {
 }
 
 func TestRefusesChangesOutsideATransaction(t *testing.T) {
-	d := New(quiet, noPrimaryKey)
+	d := New(quiet, unlimited, noPrimaryKey)
 	if _, err := d.Decode(relation('d')); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestRefusesChangesOutsideATransaction(t *testing.T) {
 }
 
 func TestRefusesUnknownRelations(t *testing.T) {
-	d := New(quiet, noPrimaryKey)
+	d := New(quiet, unlimited, noPrimaryKey)
 	if _, err := d.Decode(begin()); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestRefusesUnknownRelations(t *testing.T) {
 }
 
 func TestOpenFromBeginToCommit(t *testing.T) {
-	d := New(quiet, noPrimaryKey)
+	d := New(quiet, unlimited, noPrimaryKey)
 	steps := []struct {
 		msg  pglogrepl.Message
 		open bool
@@ -273,3 +273,6 @@ func TestOpenFromBeginToCommit(t *testing.T) {
 		}
 	}
 }
+
+// unlimited holds every row and transaction whole.
+var unlimited = Limits{Row: 1 << 62, Transaction: 1 << 62}

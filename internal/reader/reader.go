@@ -273,7 +273,11 @@ func connect(ctx context.Context, url string) (*pgconn.PgConn, error) {
 func (r *Reader) stream(ctx context.Context, conn *pgconn.PgConn, received pglogrepl.LSN, interval time.Duration) error {
 	keys := &primaryKeys{url: r.app.DatabaseURL}
 	defer keys.close()
-	dec := decode.New(r.log, func(relationID uint32) ([]string, error) { return keys.columns(ctx, relationID) })
+	primaryKey := func(relationID uint32) ([]string, error) { return keys.columns(ctx, relationID) }
+	dec := decode.New(r.log, decode.Limits{
+		Row: r.app.RowLimit(), Transaction: r.app.TransactionLimit(),
+		KeptTables: []change.Table{revoke.Table}, KeptPrefixes: []string{decode.SchemaPrefix},
+	}, primaryKey)
 	nextStatus := time.Now()
 	// pending is a transaction the app's quota holds back until readOn, when
 	// the feed takes it in whole and the stream reads on.
@@ -325,7 +329,7 @@ func (r *Reader) stream(ctx context.Context, conn *pgconn.PgConn, received pglog
 			}
 			if tx != nil {
 				pending = tx
-				readOn = r.throttle.take(len(tx.Changes), time.Now())
+				readOn = r.throttle.take(tx.Count(), time.Now())
 			}
 			received = max(received, pos)
 			if reply {

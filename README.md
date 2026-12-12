@@ -107,7 +107,7 @@ A `where` is one condition on the changed row, an object of one operator:
 
 - A value is a string, a number or a boolean. A number compares numerically, so `12.5` meets `12.50`; a string compares with the column's text byte by byte, as under the C collation; a boolean compares with `t` or `f`.
 - Null works as in a SQL `WHERE`: comparing with it is unknown, and only a condition that holds lets a row in. So `neq` never meets a null; add `{"is_null": column}` with `or` for that.
-- A subscription that requires a column to equal a value, through `eq` or `in` joined by `and` at its top, is found by a hash lookup of the changed row's value. Only the others are tested against every change of their resource, so tokens should lead with such an equality, as the access rule's `tenant_id` gives.
+- A subscription that requires a column to equal a value, through `eq` or `in` joined by `and` at its top, is found by a hash lookup of the changed row's value. Only the others are tested against every change of their resource, so tokens should lead with such an equality, as the access rule's `tenant_id` gives. A live query on [the relay's connection](#the-relays-connection) must have one, as [Efficient live queries](#efficient-live-queries) says.
 - The relay's live queries of one app share one index. Each is looked up by the equality whose values the fewest live queries require when it registers, such as a page's person or channel rather than the workspace every page shares. A changed row then costs one lookup per indexed column, and a test of only the live queries filed under its values.
 
 Each change goes out once, with every subscription of the token it concerns and what it did there: `enter` when the row meets the conditions now and did not before, `update` when it meets them now, and `leave` when it met them and no longer does or was deleted. A truncate leaves every subscription to its table. A row's values show only where a subscription has the row in: an `enter` carries no old row and a `leave` no new row.
@@ -145,12 +145,16 @@ The config lists every app database to follow; unknown fields stop startup.
       "slot": "protobase_changes",
       "publication": "protobase_changes",
       "tail_transactions": 10000,
+      "tail_bytes": 67108864,
+      "max_row_bytes": 1048576,
+      "max_transaction_bytes": 16777216,
       "issuer": "https://shop.example",
       "key_files": ["/run/secrets/shop_changes_key"],
       "relay_key_files": ["/run/secrets/shop_relay_key"],
       "store": { "kind": "postgres", "url": "postgres://changes@db.internal/shop" },
       "functions_url": "http://shop.internal/api/functions",
-      "quotas": { "changes_per_second": 5000, "connections": 200 }
+      "quotas": { "changes_per_second": 5000, "connections": 200 },
+      "live": { "transaction_rows": 500, "transaction_tests": 1000000, "lag_seconds": 10, "queries": 10000, "query_terms": 1000, "terms": 200000 }
     }
   ]
 }
@@ -162,6 +166,8 @@ The config lists every app database to follow; unknown fields stop startup.
 - `publication`: must exist before startup, as [Postgres requirements](#postgres-requirements) says.
 - Slot and publication names are lowercase letters, digits and underscores, up to 63 characters, not starting with a digit.
 - `tail_transactions`: how many of the latest committed transactions stay in memory.
+- `tail_bytes`, 64 MiB when left out: the memory, about, those transactions may take; past it the oldest leave first, as past `tail_transactions`. The newest one always stays.
+- `max_row_bytes`, 1 MiB when left out, and `max_transaction_bytes`, 16 MiB when left out: the memory, about, one row change and one transaction may take before the service keeps only their keys, as [Size limits](#size-limits) says. Each bound is at least 65536, and `max_row_bytes` at most `max_transaction_bytes`.
 - `issuer`: the `iss` of the app's tokens, and the `source` of its events.
 - `key_files`: files that each hold one 32-byte key the app shares, base64url without padding. The first one encrypts cursors; every one opens tokens and cursors, so a new key goes first and the old one stays listed until what it sealed has expired.
 - `relay_key_files`: optional, files that each hold one key, in the format of `key_files`, that the [relay's connection](#the-relays-connection) authenticates with for this app. Keep them apart from `key_files`: a relay key opens no token or cursor.
@@ -171,6 +177,13 @@ The config lists every app database to follow; unknown fields stop startup.
 - `quotas`: bounds on the app's share of a process that serves many apps, each unlimited when left out:
   - `changes_per_second`: the row changes its stream takes in per second, a second's worth at once. An app writing faster falls behind on its own and the other apps keep their pace. Postgres keeps its WAL meanwhile, so nothing is lost while the lag stays under `max_slot_wal_keep_size`; past it, the slot is invalidated, as [Running without it](#running-without-it) says.
   - `connections`: the consumers pulling its changes at once, over every transport; one more gets `429`.
+- `live`: bounds on the app's live queries on [the relay's connection](#the-relays-connection), each with a default. The first three bound the work a transaction makes for them and how long it may wait: a live query past one ends with `gap`, and its page reads again, which costs less than the work it stops or the backlog it skips. The others bound the app's live queries at once, counted over every connection of the relay: a register past one is `refused`, with a reason that names the bound:
+  - `transaction_rows`, 500 when left out: the rows of one transaction one live query is sent. A live query that one transaction changes more of its rows of gets none of them.
+  - `transaction_tests`, 1,000,000 when left out: the terms of live queries' conditions one transaction's changed rows are tested against, each test counting the terms of the conditions it tests, as `query_terms` counts them: a few hundredths of a second of work. Once matching a transaction reaches it, every live query of a table the rest of the transaction changes gets none of it. Only the live queries filed under a changed row's values are tested, so this takes many live queries that share their most selective value and that the rows do not meet, such as thousands of pages that require only the workspace.
+  - `lag_seconds`, 10 when left out and at most 86,400, a day: how long a transaction may wait for a live query that has not had it, from when the service took it in, or from when the live query registered, if later. A live query the service gets to later, such as while it matches a burst of the app's transactions, gets none of it. Once every live query behind has ended, the service skips the rest of the backlog rather than sending pages changes they would show late.
+  - `queries`, 10,000 when left out: the app's live queries.
+  - `query_terms`, 1,000 when left out: the terms of one live query. Each condition counts one, as does each value an `in` lists, each `key` column and each field it reads.
+  - `terms`, 200,000 when left out: the terms of the app's live queries together, which the memory they take follows, about 500 bytes for each term. It must be at least `query_terms`.
 
 ### Many apps
 
@@ -211,7 +224,7 @@ Every change becomes one row of an Iceberg table per Postgres table, committed t
 - `segment_bytes`, `segment_seconds`: changes collect in memory until about `segment_bytes` of values or `segment_seconds` have passed since the first, at most 900, then go out as one Parquet file per table.
 - `retention_hours`: how long changes and table snapshots are kept, at most 2562047 (about 292 years).
 
-Each row holds `commit_lsn`, `xid`, `commit_time`, `seq` (the change's position in its transaction), `operation`, `actor` (the transaction's last `protobase_actor` message before the change), `unchanged` (the columns whose large values an update left unchanged and the WAL did not repeat), and three structs with a field per column: `key`, `old` and `new`, each null when the WAL sent no such row. A struct joins the table once a change has columns for it, as Parquet stores no empty struct. Booleans, integers, floats, bytea, dates and timestamps keep their types; every other type, such as numeric, uuid, json or time, is stored in its Postgres text format. A time stays text because Postgres allows `24:00:00`, which an Iceberg time cannot hold. <gap>A timestamp after the year 294246 stops the archive because Iceberg counts microseconds from 1970 and storing such a timestamp in another form is not implemented.</gap>
+Each row holds `commit_lsn`, `xid`, `commit_time`, `seq` (the change's position in its transaction), `operation` (`insert`, `update`, `delete`, `truncate`, or `too_large` for a change past the [size limits](#size-limits)), `actor` (the transaction's last `protobase_actor` message before the change), `unchanged` (the columns whose large values an update left unchanged and the WAL did not repeat), and three structs with a field per column: `key`, `old` and `new`, each null when the WAL sent no such row. A struct joins the table once a change has columns for it, as Parquet stores no empty struct. Booleans, integers, floats, bytea, dates and timestamps keep their types; every other type, such as numeric, uuid, json or time, is stored in its Postgres text format. A time stays text because Postgres allows `24:00:00`, which an Iceberg time cannot hold. <gap>A timestamp after the year 294246 stops the archive because Iceberg counts microseconds from 1970 and storing such a timestamp in another form is not implemented.</gap>
 
 Tables are partitioned by the hour of `commit_time`. Once an hour, every table of the app drops the hours that ended before its retention began, expires the snapshots older than the retention, and merges each finished hour's segment files.
 
@@ -252,6 +265,24 @@ Each committed transaction arrives once, in commit order, with its id, commit LS
 - Values keep Postgres' text format, and a null stays distinct from a large value an update left unchanged, which the WAL does not repeat.
 - The old row is only the key, and only on a delete or an update that changes the key, unless the table has `REPLICA IDENTITY FULL`; then it is the whole row.
 - The key is the primary key or replica identity index. <gap>Tables with REPLICA IDENTITY FULL get no key because a primary key lookup is not implemented.</gap>
+
+### Size limits
+
+The service counts what each row change and transaction takes in memory, about: its column names and values, and half a kilobyte for each change. Past a bound it keeps only keys, so a migration that rewrites a million rows costs it a few megabytes rather than gigabytes:
+
+- A row change past `max_row_bytes` keeps its key, its old row where that is only the key, and the key columns of its new row, so an update of the key still states both. It is marked too large.
+- A transaction past `max_transaction_bytes` keeps only a marker of the tables it changed, without rows. Its changes of `changes.revocations` and its `protobase_schema` messages stay whole; its other messages, broadcasts included, are dropped.
+
+Postgres still sends all of it: the service reads each change and lets go of what it does not keep, so it holds at most one change's message at a time beyond the bounds. Under `REPLICA IDENTITY FULL` a table has no key, so a row change of it cut to its keys keeps none.
+
+What each consumer gets of a row change or a table cut to keys:
+
+- **Live queries** of its table end with `gap`, and their pages read again.
+- **Pulling** with a token that reads its table gets `410`, and the consumer resyncs from a snapshot.
+- **Destinations** subscribed to its table get it with `"too_large": true`, whatever their conditions, which cannot be tested without the row: a row change with its operation and keys, to read the row by its key, and a table of an oversized transaction with only its `resource`, to read that table again. Named events of its resource are raised the same way, for every rule its operation meets. A relay destination gets none of an oversized transaction's broadcasts.
+- **The archive** keeps a row with operation `too_large`: for a row change with only its keys, and for an oversized transaction one row per table it changed with null `key`, `old` and `new`. That row marks a hole in the table's history.
+
+Each cut is logged as one warning that names the app, the table or the transaction, its size, the bound it passed and what each consumer gets. An app logs at most one such warning every 10 seconds; the next one counts those left out.
 
 A new slot exports a snapshot of the database exactly where its stream starts; when taking it fails, the new slot is dropped so the next start takes it again. <gap>The initial state cannot reach anyone because no consumer of the exported snapshot is implemented.</gap>
 
@@ -306,13 +337,14 @@ Every message is a CloudEvent in the structured JSON format, one per committed t
 - A `thin` payload holds the resource, operation and key; `raw` adds the old and new rows as the WAL states them, a truncate's `cascade` and `restart_identity`, and the actor of the last `protobase_actor` message before the change. A large value an update left unchanged is left out of `new`, never sent as null.
 - `subscriptions` names each subscription the change concerns by its position in the token's `subs`, with its effect, as [Conditions](#conditions) says.
 - The `id` stays the same on every replay of a transaction, so a consumer can drop a duplicate. It derives from the last key in `key_files`, so adding a new key first keeps it; retiring that last key changes every id.
+- A change the service held only the keys of, as [Size limits](#size-limits) says, ends a stream whose token reads its table with `410`.
 - A transaction the token may read nothing of sends nothing. When nothing was sent for 25 seconds, a `protobase.changes.position` event without data carries the cursor past what was skipped, which keeps the connection alive and the consumer's cursor current.
 
 ### Cursors
 
 Every event carries a `cursor`: the transaction's commit position and the database's epoch, its system identifier and timeline, encrypted with AES-256-GCM under a key derived from the app's key. A consumer keeps the cursor of the last event it handled and sends it back on its next connection; nothing is acknowledged. Cursors cannot be read or forged, and every cursor of one position resumes the same way.
 
-The service holds the last `tail_transactions` transactions in memory, from where its stream started. A cursor it can no longer resume from gets `410`, and the consumer resyncs from a snapshot; a WebSocket or event stream that falls that far behind is closed, and its reconnect gets the `410`.
+The service holds the last `tail_transactions` transactions in memory, up to `tail_bytes`, from where its stream started. A cursor it can no longer resume from gets `410`, and the consumer resyncs from a snapshot; a WebSocket or event stream that falls that far behind is closed, and its reconnect gets the `410`.
 
 - <gap>A cursor older than the in-memory tail cannot resume because replay from the archive is not implemented.</gap>
 - <gap>Cursors cannot survive a failover or a restore because a mapping between timelines is not implemented.</gap>
@@ -368,7 +400,7 @@ From the relay:
 
 From the service:
 
-- An event, one per transaction, in the CloudEvent shape of a pull, with an `app` attribute and an entry for each registration the transaction concerns. An entry holds the registration's `id`, the transaction's `cursor`, and its changes with their `subscriptions`. The relay passes the cursor on to the page unread. Bundles that go at a tick go together in one event of the latest transaction among them.
+- An event, one per transaction, in the CloudEvent shape of a pull, with an `app` attribute and an entry for each registration the transaction concerns. An entry holds the registration's `id`, the transaction's `cursor`, and its changes with their `subscriptions`. The relay passes the cursor on to the page unread. Bundles that go at a tick go together in one event of the latest transaction among them. An event is at most 16 MiB, half of what the relay reads of one message: entries that would make it larger go in further events of the same transaction.
 
   ```json
   { "specversion": "1.0", "id": "kR2vB8...", "source": "https://shop.example",
@@ -381,13 +413,33 @@ From the service:
           "subscriptions": [ { "id": 0, "effect": "update" } ] } ] } ] } }
   ```
 
-- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind. The registration ends, and the page reads again.
+- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration) or waited longer for it than their `lag_seconds`, or its entry alone would make an event larger than 16 MiB, or the service held only the keys of a change of its tables, as [Size limits](#size-limits) says. The registration ends, and the page reads again.
 - `{"type": "revoked", "app", "id"}`: the app revoked the registration's session, before any change committed after the revocation. The registration ends.
-- `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`.
+- `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a sub with nothing to look it up by, as [Efficient live queries](#efficient-live-queries) says, a live query past the app's [`live` bounds](#configuration), a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`. A register is also refused at once while earlier registers of its app wait to be applied that the relay sent in 8 MiB, tens of thousands of a page's, such as while the service matches a large transaction of the app, so one app's backlog holds up none of the other apps on the connection; it may register again after a moment. An unregister is never refused: unregisters may wait in 8 MiB more, and one past that closes the connection with `1013`, which ends all its registrations, rather than leave its registration in place.
 
 A message that is not one of the relay's closes the connection with `1008`. Registrations wait while the app's stream has not caught up, as a pull gets `503`. A snapshot is checked against the snapshot the stream took when it started and the transactions the in-memory tail dropped since: it must have seen every one. The service keeps the xids of as many dropped transactions as the tail holds; of older ones it keeps only the newest, so a snapshot that lists a transaction up to that one as in progress gets `gap` too. <gap>A snapshot taken while a transaction runs that began before the dropped transactions whose xids are kept gets gap, because keeping every dropped xid is not implemented.</gap>
 
 The recorded sessions in [`tests/relay-sessions/`](tests/relay-sessions) hold every frame of real sessions in both directions, one JSON file each: a register from a snapshot, a register from a cursor, `gap`, `revoked`, `refused` and unregister, each with its matched changes. The integration tests write them against real Postgres, so the relay's tests replay them as they are.
+
+### Efficient live queries
+
+Every sub of a register must require a column to equal a value: an `eq` or `in` joined by `and` at the top of its `where`. The service finds the live queries a changed row concerns by looking up the row's values, so each live query costs a change only when the change has its value. A live query without such a term would be tested against every change of its table, so a register with one is refused, with a reason that names the table:
+
+```json
+{ "type": "refused", "app": "shop", "id": "r1",
+  "reason": "the live query of messages requires no column to equal a value, so every change of messages would be tested against it: start its where with eq or in, joined by and at the top, such as on the tenant, the person or the record the page shows" }
+```
+
+To make a live query efficient:
+
+- Lead with what the page is about: the tenant, the person or the record it shows. An access rule's `tenant_id` already gives one, so `{"and": [{"eq": ["tenant_id", "t1"]}, {"gt": ["priority", 3]}]}` is looked up by its tenant.
+- Write several values of one column as `in`, not as `or`: `{"in": ["channel_id", [1, 2, 3]]}` is looked up by each value, while an `or` of equalities is tested against every change.
+- A range, a null test or a `not` alone has nothing to look up: add the equality that scopes it, such as the owner of the rows the page lists.
+- A page that lists a whole table with no scope at all, such as an admin list, has no value to look up. Scope it to its tenant, or read it again on a timer instead of live.
+
+Keep each live query small, and their number low: an app's live queries count against its [`live` bounds](#configuration) until they end. Give a page one live query, with an `in` over the rows it shows, rather than one for each row; subscribe to what many rows share, such as their parent's id, rather than an `in` of every one of them; and read only the fields the page shows.
+
+When a query has several such terms, the service looks it up by the one whose values the fewest of the app's live queries require, such as a page's channel rather than the workspace every page shares, so the most selective term costs least. The [`live` bounds](#configuration) cap what a transaction may cost beyond that.
 
 ## Destinations
 

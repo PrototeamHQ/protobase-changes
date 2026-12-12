@@ -9,10 +9,21 @@
         ],
         "id": "r1",
         "sid": "s-r1",
-        "snapshot": "825:825:",
+        "snapshot": "1528:1528:",
         "subs": [
           {
-            "resource": "pcs_test_040853_757254609"
+            "resource": "pcs_test_232543_142141278",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
           }
         ],
         "type": "register"

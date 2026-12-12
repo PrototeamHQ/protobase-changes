@@ -9,10 +9,21 @@
         ],
         "id": "r1",
         "sid": "s-r1",
-        "snapshot": "832:832:",
+        "snapshot": "1535:1535:",
         "subs": [
           {
-            "resource": "pcs_test_040853_949217023"
+            "resource": "pcs_test_232543_429518466",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
           }
         ],
         "type": "register"
@@ -28,10 +39,21 @@
         ],
         "id": "visitor",
         "sid": "",
-        "snapshot": "832:832:",
+        "snapshot": "1535:1535:",
         "subs": [
           {
-            "resource": "pcs_test_040853_949217023"
+            "resource": "pcs_test_232543_429518466",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
           }
         ],
         "type": "register"
@@ -41,20 +63,20 @@
       "from": "service",
       "message": {
         "specversion": "1.0",
-        "id": "f4K2OXmwB7Jz22YAdmYOCA",
+        "id": "ECCa9IlaqIRqc_ZpkKeXqA",
         "source": "https://shop.example",
         "type": "protobase.changes.transaction",
-        "time": "2026-11-27T04:08:54.116417Z",
+        "time": "2026-12-11T23:25:43.657468Z",
         "datacontenttype": "application/json",
         "app": "shop",
         "data": {
           "registrations": [
             {
               "id": "r1",
-              "cursor": "kdv_ZlB9zm-B_CcXn8bfZLYogMCboRELMJ2SLbJRpGS_6mGZfEuDn_DUQy1NdD7DzA",
+              "cursor": "s9um1Lvc-7T9vhkgIBgx-fGQDbz0ao93lBgIusaaBy1PHkojdHJj2Jp6zimTDeiuag",
               "changes": [
                 {
-                  "resource": "pcs_test_040853_949217023",
+                  "resource": "pcs_test_232543_429518466",
                   "operation": "insert",
                   "key": {
                     "id": "1"
@@ -73,10 +95,10 @@
             },
             {
               "id": "visitor",
-              "cursor": "kdv_ZlB9zm-B_CcXn8bfZLYogMCboRELMJ2SLbJRpGS_6mGZfEuDn_DUQy1NdD7DzA",
+              "cursor": "s9um1Lvc-7T9vhkgIBgx-fGQDbz0ao93lBgIusaaBy1PHkojdHJj2Jp6zimTDeiuag",
               "changes": [
                 {
-                  "resource": "pcs_test_040853_949217023",
+                  "resource": "pcs_test_232543_429518466",
                   "operation": "insert",
                   "key": {
                     "id": "1"
@@ -109,20 +131,20 @@
       "from": "service",
       "message": {
         "specversion": "1.0",
-        "id": "bY6SHQYkxR0aGCSPNR-kmg",
+        "id": "BCkM7kT6Gec1YTIIYmO0bQ",
         "source": "https://shop.example",
         "type": "protobase.changes.transaction",
-        "time": "2026-11-27T04:08:54.124123Z",
+        "time": "2026-12-11T23:25:43.666044Z",
         "datacontenttype": "application/json",
         "app": "shop",
         "data": {
           "registrations": [
             {
               "id": "visitor",
-              "cursor": "8nTaNdqNIT1CaxMQxv6y9F1RTuXKuKat46S5yPWopMApPxb8rCH3oVCmIftucKHJwg",
+              "cursor": "WlWnEESY28nlTNg1z5uHHkx-p0uzXYIlJIGOBPzfafYjoE0J8k-27MO263XAZwTOxA",
               "changes": [
                 {
-                  "resource": "pcs_test_040853_949217023",
+                  "resource": "pcs_test_232543_429518466",
                   "operation": "insert",
                   "key": {
                     "id": "2"

@@ -247,14 +247,17 @@ func compile(raw json.RawMessage) (*match.Condition, error) {
 }
 
 // types names the named events a change raises, for event.Named, each type
-// once however many of its rules the change meets.
+// once however many of its rules the change meets. A TooLarge change meets
+// every rule of its resource and operation, since its rows cannot be
+// tested, and one of a marker, which states no operation, every rule of its
+// resource.
 func (d *Definition) types(resource string, c *change.Change) []string {
 	var out []string
 	for _, e := range d.Events {
-		if e.Resource != resource || (len(e.Operations) > 0 && !slices.Contains(e.Operations, c.Operation)) {
+		if e.Resource != resource || (c.Operation != "" && len(e.Operations) > 0 && !slices.Contains(e.Operations, c.Operation)) {
 			continue
 		}
-		if !slices.Contains(out, e.Type) && e.When.Holds(c) {
+		if !slices.Contains(out, e.Type) && (c.TooLarge || e.When.Holds(c)) {
 			out = append(out, e.Type)
 		}
 	}

@@ -18,6 +18,8 @@ type sharedEntry struct {
 	sub   Subscription
 	// keys are what it is looked up by; none when every change tests it.
 	keys []indexKey
+	// terms is what one test of it counts, at least one.
+	terms uint64
 	// mark is the match that last tested it, so one found twice counts once.
 	mark uint64
 }
@@ -50,6 +52,8 @@ type Shared struct {
 	owners    map[string][]*sharedEntry
 	// matches counts the matches made, each one's mark.
 	matches uint64
+	// tests counts the terms of the subscriptions the matches tested.
+	tests uint64
 }
 
 func NewShared() *Shared {
@@ -64,7 +68,7 @@ func (s *Shared) Add(owner string, subs []Subscription) {
 			r = newSharedResource()
 			s.resources[sub.Resource] = r
 		}
-		e := &sharedEntry{owner: owner, sub: sub}
+		e := &sharedEntry{owner: owner, sub: sub, terms: uint64(max(1, Terms(sub.Where)))}
 		r.all[e] = true
 		s.owners[owner] = append(s.owners[owner], e)
 		terms := anchors(sub.Where)
@@ -156,6 +160,7 @@ func (s *Shared) Match(resource string, c *change.Change, into []Owned) []Owned 
 		for e := range r.all {
 			into = append(into, Owned{Owner: e.owner, Tag: Tag{ID: e.sub.ID, Effect: Leave}})
 		}
+		s.tests += uint64(len(r.all))
 		return sortOwned(into, start)
 	}
 
@@ -167,6 +172,7 @@ func (s *Shared) Match(resource string, c *change.Change, into []Owned) []Owned 
 			return
 		}
 		e.mark = mark
+		s.tests += e.terms
 		if effect, ok := effectOf(e.sub.membership(before), e.sub.membership(after)); ok {
 			into = append(into, Owned{Owner: e.owner, Tag: Tag{ID: e.sub.ID, Effect: effect}})
 		}
@@ -174,18 +180,44 @@ func (s *Shared) Match(resource string, c *change.Change, into []Owned) []Owned 
 	for e := range r.scan {
 		test(e)
 	}
-	for column := range r.columns {
-		for _, row := range [2]*view{before, after} {
+	for _, row := range [2]*view{before, after} {
+		r.eachColumn(row, func(column string) {
 			keys, n := rowKeys(column, row)
 			for _, key := range keys[:n] {
 				for e := range r.lookup[key] {
 					test(e)
 				}
 			}
-		}
+		})
 	}
 	return sortOwned(into, start)
 }
+
+// eachColumn calls f with each column the resource's subscriptions are
+// looked up by that row may hold a value of. It goes through the fewer of
+// row's columns and those, so a change costs no more lookups than it has
+// columns, however many columns the subscriptions name.
+func (r *sharedResource) eachColumn(row *view, f func(column string)) {
+	if row == nil {
+		return
+	}
+	if len(row.row) >= len(r.columns) {
+		for column := range r.columns {
+			f(column)
+		}
+		return
+	}
+	for column := range row.row {
+		if r.columns[column] > 0 {
+			f(column)
+		}
+	}
+}
+
+// Tests counts the terms of the subscriptions Match tested, as Terms
+// counts them, over all its matches: the work it did, whether or not they
+// matched. Removing every row of a truncate counts one for each.
+func (s *Shared) Tests() uint64 { return s.tests }
 
 func sortOwned(tags []Owned, start int) []Owned {
 	slices.SortFunc(tags[start:], func(a, b Owned) int { return cmp.Or(cmp.Compare(a.Owner, b.Owner), a.ID-b.ID) })

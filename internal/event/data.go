@@ -19,8 +19,10 @@ type Data struct {
 // it concerns, or once as a named event without subscriptions. A thin payload holds the resource, operation and key; a raw one adds what the WAL states: the rows, the truncate options and
 // who made the change.
 type Change struct {
-	Resource  string           `json:"resource"`
-	Operation change.Operation `json:"operation"`
+	Resource string `json:"resource"`
+	// Operation is empty only for a change of an oversized transaction's
+	// marker, which may stand for any.
+	Operation change.Operation `json:"operation,omitempty"`
 	Key       map[string]any   `json:"key,omitempty"`
 	// OldRow is only the key unless the table has REPLICA IDENTITY FULL.
 	OldRow          map[string]any  `json:"old,omitempty"`
@@ -29,6 +31,9 @@ type Change struct {
 	RestartIdentity bool            `json:"restart_identity,omitempty"`
 	Actor           json.RawMessage `json:"actor,omitempty"`
 	Subscriptions   []match.Tag     `json:"subscriptions,omitempty"`
+	// TooLarge marks a change whose rows the service did not hold: it states
+	// only keys, or, of an oversized transaction, only its resource.
+	TooLarge bool `json:"too_large,omitempty"`
 }
 
 // Resource names a table as tokens list it: by name in the public schema,
@@ -48,9 +53,16 @@ func Resource(t change.Table) (resource string, ok bool) {
 func data(tx *change.Transaction, tok token.Token) Data {
 	actors := actors(tx)
 	d := Data{Changes: []Change{}}
-	for i, c := range tx.Changes {
+	changes := withMarker(tx)
+	for i, c := range changes {
 		resource, ok := Resource(c.Table)
 		if !ok {
+			continue
+		}
+		if c.TooLarge {
+			if tok.Subscriptions.Has(resource) {
+				d.Changes = append(d.Changes, tooLarge(resource, &changes[i], tok.Payload, actorAt(actors, i)))
+			}
 			continue
 		}
 		tags := tok.Subscriptions.Match(resource, &tx.Changes[i])

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pglogrepl"
@@ -187,5 +188,57 @@ func TestRegistrationsMatchedTogetherEachReadTheirOwnFieldsAndSides(t *testing.T
 	}
 	if c := entries[3].Changes[0]; c.NewRow != nil || len(c.Subscriptions) != 1 || c.Subscriptions[0].ID != 0 {
 		t.Errorf("thin read %+v", c)
+	}
+}
+
+func TestALiveQueryWithNothingToLookItUpByIsRefused(t *testing.T) {
+	f := newFeed(t, 10)
+	r := newRelay(t, f)
+	cases := map[string][]map[string]any{
+		"every row":       {{"resource": "messages"}},
+		"a range":         {{"resource": "messages", "where": map[string]any{"gt": []any{"id", 5}}}},
+		"an or":           {{"resource": "messages", "where": map[string]any{"or": []any{inRoom, map[string]any{"eq": []any{"id", 1}}}}}},
+		"one of its subs": {{"resource": "messages", "where": inRoom}, {"resource": "reactions", "where": map[string]any{"is_null": "deleted_at"}}},
+	}
+	for name, subs := range cases {
+		r.post(register("x", map[string]any{"cursor": seal(f, 100), "subs": subs}))
+		sent := r.step()
+		resource := subs[len(subs)-1]["resource"].(string)
+		if n, ok := sent[0].(Notice); len(sent) != 1 || !ok || n.Type != RefusedType || !strings.Contains(n.Reason, "live query of "+resource) {
+			t.Errorf("%s: sent %+v, want refused naming %s", name, sent, resource)
+		}
+	}
+}
+
+func TestABusyWorkerRefusesRegistersAtOnceAndBoundsUnregisters(t *testing.T) {
+	f := newFeed(t, 10)
+	r := newRelay(t, f)
+	register := func(id string) Message {
+		return Message{Type: RegisterType, App: "shop", ID: id}
+	}
+	// Registers of a kilobyte each: as many as fill the queue are queued.
+	const size = 1 << 10
+	for i := range maxQueuedBytes / size {
+		if !r.w.post(register(fmt.Sprint("r", i)), size) {
+			t.Fatalf("register %d of %d not queued", i, maxQueuedBytes/size)
+		}
+	}
+	if r.w.post(register("one too many"), 1) {
+		t.Fatal("a register past the queue was queued")
+	}
+	// Unregisters are queued in as many bytes again, and no more.
+	unregister := Message{Type: UnregisterType, App: "shop", ID: "r0"}
+	for i := range maxQueuedBytes / size {
+		if !r.w.post(unregister, size) {
+			t.Fatalf("unregister %d of %d not queued", i, maxQueuedBytes/size)
+		}
+	}
+	if r.w.post(unregister, 1) {
+		t.Fatal("an unregister past its room was queued")
+	}
+	// Once the worker applied them, registers are queued again.
+	r.step()
+	if !r.w.post(register("later"), size) {
+		t.Fatal("a register after the queue emptied was not queued")
 	}
 }

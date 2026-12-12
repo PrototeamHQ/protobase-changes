@@ -3,6 +3,7 @@ package relay
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -33,10 +34,17 @@ type registration struct {
 	cursor string
 	// lsn is where it got to in the feed, once placed.
 	lsn pglogrepl.LSN
+	// placedAt is when it was placed: the feed's transactions are due to it
+	// from then on, or from when the feed took them in, if later.
+	placedAt time.Time
+	// terms is what it counts toward its app's quota.
+	terms int
 	// due is whether the transaction the worker matches is one it has not
 	// had, and pending its changes of it so far.
 	due     bool
 	pending []rowChange
+	// pendingBytes is a lower bound of the bytes pending takes in an event.
+	pendingBytes int
 }
 
 // newRegistration checks a register message. reason says why it is
@@ -51,6 +59,11 @@ func newRegistration(m Message) (r *registration, reason string) {
 	}
 	if err != nil {
 		return nil, "a subscription names no resource"
+	}
+	for _, sub := range subs {
+		if !match.LookedUp(sub.Where) {
+			return nil, unindexedReason(sub.Resource)
+		}
 	}
 	for _, sub := range m.Subs {
 		if sub.Every < 0 || sub.Every > maxEvery {
@@ -67,7 +80,7 @@ func newRegistration(m Message) (r *registration, reason string) {
 		return nil, "a register starts from a snapshot or a cursor, not both"
 	}
 	r = &registration{id: m.ID, subs: subs, fields: m.Fields, fieldSet: listed(m.Fields),
-		bundle: newBundle(m.Subs), sid: m.Sid, cursor: m.Cursor}
+		bundle: newBundle(m.Subs), sid: m.Sid, cursor: m.Cursor, terms: terms(subs, m)}
 	if m.Snapshot != "" {
 		seen, err := visibility.Parse(m.Snapshot)
 		if err != nil {
@@ -85,6 +98,27 @@ func listed(names []string) string {
 		panic("relay: a list of strings always encodes")
 	}
 	return string(out)
+}
+
+// terms counts a registration's terms: those of its subscriptions'
+// conditions, as match.Terms counts them, its subs' key columns and its
+// fields.
+func terms(subs []match.Subscription, m Message) int {
+	n := len(m.Fields)
+	for _, sub := range subs {
+		n += match.Terms(sub.Where)
+	}
+	for _, sub := range m.Subs {
+		n += len(sub.Key)
+	}
+	return n
+}
+
+// unindexedReason is why a live query of resource with no equality to look
+// it up by is refused, and how to make it one that is not.
+func unindexedReason(resource string) string {
+	return fmt.Sprintf("the live query of %s requires no column to equal a value, so every change of %s would be tested against it: "+
+		"start its where with eq or in, joined by and at the top, such as on the tenant, the person or the record the page shows", resource, resource)
 }
 
 // placement is where a registration starts in its app's feed.
@@ -115,7 +149,7 @@ func (r *registration) place(f *feed.Feed, now time.Time) placement {
 		case !ok:
 			return gap
 		}
-		r.lsn = lsn
+		r.lsn, r.placedAt = lsn, now
 		return placed
 	}
 	// Open fails only with cursor.ErrInvalid, and Head with feed.ErrNotReady.
@@ -130,6 +164,6 @@ func (r *registration) place(f *feed.Feed, now time.Time) placement {
 	if at.Epoch != head.Epoch || at.LSN < f.Floor() {
 		return gap
 	}
-	r.lsn = at.LSN
+	r.lsn, r.placedAt = at.LSN, now
 	return placed
 }

@@ -3,6 +3,7 @@ package relay
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,11 +17,11 @@ import (
 func edit(id, body string) change.Change {
 	return change.Change{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Update,
 		Key:    change.Row{"id": {Kind: change.Text, Text: id}},
-		NewRow: change.Row{"id": {Kind: change.Text, Text: id}, "body": {Kind: change.Text, Text: body}}}
+		NewRow: change.Row{"id": {Kind: change.Text, Text: id}, "body": {Kind: change.Text, Text: body}, "room": room}}
 }
 
 func bundled(every int, key ...string) []map[string]any {
-	sub := map[string]any{"resource": "messages", "every": every}
+	sub := map[string]any{"resource": "messages", "where": inRoom, "every": every}
 	if len(key) > 0 {
 		sub["key"] = key
 	}
@@ -69,6 +70,27 @@ func TestABundledQueryHearsAtMostOncePerInterval(t *testing.T) {
 	if at, _ := r.w.nextFlush(); !at.Equal(time.Unix(1004, 0)) {
 		t.Fatalf("next flush %v, want the next tick", at)
 	}
+}
+
+func TestABundleSendsARowChangedPastAnEventsBoundOnceItMerged(t *testing.T) {
+	f := newFeed(t, 10)
+	r := newRelay(t, f)
+	r.w.maxEvent = 4 << 10
+	now := time.Unix(1000, 0)
+	r.w.now = func() time.Time { return now }
+	r.post(register("r1", map[string]any{"cursor": seal(f, 100), "fields": []string{"body"}, "subs": bundled(1000, "id")}))
+	expect(t, r.step())
+	insert(f, 11, 110)
+	expect(t, r.step(), "r1:11")
+	// Ten edits of a kilobyte each pass the bound together, and merge into one.
+	var edits []change.Change
+	for i := range 10 {
+		edits = append(edits, edit("11", fmt.Sprint(i, strings.Repeat("x", 1<<10))))
+	}
+	insert(f, 12, 120, edits...)
+	expect(t, r.step())
+	now = time.Unix(1002, 0)
+	expect(t, r.step(), "r1:12", "r1:11")
 }
 
 func TestBundlesOfOneIntervalGoTogetherAndRowsWithoutAKeyAreHeldAsTheyCame(t *testing.T) {
