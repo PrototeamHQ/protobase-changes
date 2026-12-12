@@ -184,20 +184,30 @@ The config lists every app database to follow; unknown fields stop startup.
   - `queries`, 10,000 when left out: the app's live queries.
   - `query_terms`, 1,000 when left out: the terms of one live query. Each condition counts one, as does each value an `in` lists, each sub with no `where`, each `key` column and each field it reads.
   - `terms`, 200,000 when left out: the terms of the app's live queries together, which the memory they take follows, about 500 bytes for each term. It must be at least `query_terms`.
+- `sleeping`, `false` when left out: the app's database sleeps, so nothing connects to it, as [Sleeping databases](#sleeping-databases) says.
 
 ### Many apps
 
-One process follows every app its config lists, each with its own replication connection, slot, feed and destination workers, and nothing on one app's path is shared with another. An app whose database or store fails holds back only itself: it reads or delivers again after a wait of a second, doubling up to a minute, and back to a second once it ran a minute, while the other apps go on. Startup still stops on an invalid config or an unreadable key file. An app whose store is behind or cannot be reached at startup delivers nothing until it is migrated or reachable, while the other apps run; until its destinations have loaded, puts and resumes of them get `503`.
+One process follows every app its config lists, each with its own replication connection, slot, feed and destination workers, and nothing on one app's path is shared with another. An app whose database or store fails holds back only itself: it reads or delivers again after a wait of a second, doubling up to a minute, and back to a second once it ran a minute, while the other apps go on. Whatever ended the connection, such as a crash, a restart or a database stopped under load, the app's consumers stay: its streams and the relay's connection stay open, its live queries stay registered and hear nothing meanwhile, and once the database is back each goes on after the last change it got, since the slot kept the WAL. Startup still stops on an invalid config or an unreadable key file. An app whose store is behind or cannot be reached at startup delivers nothing until it is migrated or reachable, while the other apps run; until its destinations have loaded, puts and resumes of them get `503`.
 
 **Reloading:** on `SIGHUP` the process reads its config file again and switches to its apps without a restart. The endpoints serve the new set of apps at once:
 
 - A new app starts, as at startup.
 - A removed app stops, as at shutdown: its slot stays, never dropped. Its open streams end, a long poll gets `404` and a WebSocket closes with `1001`, and new requests get `404`.
-- A changed app, one whose entry differs or whose key files hold other keys, restarts on its own, as on a restart of the process: its open streams end, a long poll gets `503` and a WebSocket closes with `1012`, and its consumers resume from their cursors.
-- Every other app goes on untouched, its open streams included.
+- A changed app, one whose entry differs other than in `sleeping` or whose key files hold other keys, restarts on its own, as on a restart of the process: its open streams end, a long poll gets `503` and a WebSocket closes with `1012`, and its consumers resume from their cursors.
+- Every other app goes on untouched, its open streams included. One whose `sleeping` changed only stops or starts reading its database, as [Sleeping databases](#sleeping-databases) says.
 - `listen` cannot change on reload: that takes a restart.
 
 A config that is invalid, changes `listen`, names a key file that cannot be read or a catalog that cannot be opened changes nothing: the running config keeps running and the error is logged. The relay's connections whose key covers other apps after a reload close, and the relay connects again to the apps it covers now.
+
+### Sleeping databases
+
+A platform that stops an idle app's database and starts it again on demand tells the service with the app's `sleeping`, and a reload: `true` before it stops the database, and `false` once the database takes connections again.
+
+- While the database sleeps, nothing of the app connects to it: its stream, the confirmer of its slot and its destinations stop, with no retry and nothing logged. A retry of a destination that falls due meanwhile goes after the wake. Its archive goes on, as it reads only what the stream took in.
+- Everything the app serves stays as it is: its streams and the relay's connection stay open, its live queries stay registered, and none of them hears anything. A register meanwhile is served as at any time.
+- On the wake the app reads again at once, without the wait after a failure, from after the last change it took in: the slot kept the WAL, so every change written since, such as by the login that woke the database, reaches its consumers. A database that does not take connections yet is tried again after a wait, as after any failure.
+- An app that starts sleeping, at startup or as a new app on a reload, connects to nothing until its wake, and its consumers wait for its stream as when it starts.
 
 ### Archive
 
