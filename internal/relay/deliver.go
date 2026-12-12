@@ -73,7 +73,8 @@ type projection struct {
 // over are the registrations, in order, past the app's live bounds or the
 // worker's bound of an event: those the transaction has been due to for
 // longer than Live.Lag, those it changes more rows of than Live.Rows, those
-// whose changes of it are sure to pass maxEvent, and, once matching it
+// without a bundle whose changes of it are sure to pass maxEvent, and, once
+// matching it
 // tested Live.Tests terms, those of a table the rest of it changes. They get none of the
 // transaction, and leave the index at once, so the rest of it tests them no
 // more.
@@ -160,7 +161,8 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 				projected[key] = shown
 			}
 			// Changes sure to make an entry past an event's bound go no further.
-			if r.pendingBytes += shown.size; r.pendingBytes > w.maxEvent {
+			// A bundle's may merge into fewer, so the entry it sends decides.
+			if r.pendingBytes += shown.size; r.bundle == nil && r.pendingBytes > w.maxEvent {
 				w.overBound(r)
 				over = append(over, r.id)
 				continue
