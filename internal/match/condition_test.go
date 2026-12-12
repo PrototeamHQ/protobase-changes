@@ -8,7 +8,7 @@ import (
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
 )
 
-func compile(t *testing.T, where string) *Condition {
+func compile(t testing.TB, where string) *Condition {
 	t.Helper()
 	c, err := Compile(json.RawMessage(where))
 	if err != nil {
@@ -110,6 +110,37 @@ func TestCompileRefuses(t *testing.T) {
 	} {
 		if _, err := Compile(json.RawMessage(where)); !errors.Is(err, ErrCondition) {
 			t.Errorf("%s: %v, want ErrCondition", where, err)
+		}
+	}
+}
+
+func TestWholeNumbersCompareAsIntegersAndOthersAsFractions(t *testing.T) {
+	cases := []struct {
+		where, value string
+		want         truth
+	}{
+		{`{"eq": ["n", 7]}`, "7", yes},
+		{`{"eq": ["n", 7]}`, "+7", yes},
+		{`{"eq": ["n", 7]}`, "7.0", yes},
+		{`{"eq": ["n", 7]}`, "-7", no},
+		{`{"eq": ["n", 7.0]}`, "7", yes},
+		{`{"eq": ["n", 1e3]}`, "1000", yes},
+		{`{"gt": ["n", 7]}`, "7.5", yes},
+		{`{"lt": ["n", 7.5]}`, "7", yes},
+		{`{"lt": ["n", -9223372036854775808]}`, "-9223372036854775809", yes},
+		{`{"eq": ["n", 9223372036854775807]}`, "9223372036854775807", yes},
+		{`{"eq": ["n", 9223372036854775808]}`, "9223372036854775808", yes},
+		{`{"gt": ["n", 9223372036854775807]}`, "9223372036854775808", yes},
+		{`{"in": ["n", [1, 2.5, 7]]}`, "7", yes},
+		{`{"in": ["n", [1, 2.5, 7]]}`, "2.50", yes},
+		{`{"in": ["n", [1, "7"]]}`, "7.0", no},
+		{`{"in": ["n", [1, 7]]}`, "x", unknown},
+		{`{"between": ["n", 5, 7.5]}`, "7", yes},
+		{`{"between": ["n", 5, 7.5]}`, "8", no},
+	}
+	for _, c := range cases {
+		if got := compile(t, c.where).eval(view{row: change.Row{"n": text(c.value)}}); got != c.want {
+			t.Errorf("%s with %s: %d, want %d", c.where, c.value, got, c.want)
 		}
 	}
 }

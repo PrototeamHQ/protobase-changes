@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
-	"strings"
 )
 
 // constant is a condition's value. A number compares numerically with the
@@ -16,6 +15,10 @@ import (
 type constant struct {
 	text   string
 	number *big.Rat
+	// integer is number when isInteger: a whole number an int64 holds, which
+	// a column's integer text compares with without reading a fraction.
+	integer   int64
+	isInteger bool
 }
 
 // decimal is the shape of a number in Postgres' text format, with an exponent
@@ -28,6 +31,14 @@ func parseNumber(s string) (*big.Rat, bool) {
 		return nil, false
 	}
 	return new(big.Rat).SetString(s)
+}
+
+// wholeNumber returns n as an int64 when it is a whole number one holds.
+func wholeNumber(n *big.Rat) (int64, bool) {
+	if !n.IsInt() || !n.Num().IsInt64() {
+		return 0, false
+	}
+	return n.Num().Int64(), true
 }
 
 // parseConstant reads a string, number or boolean; ordered refuses a
@@ -47,7 +58,9 @@ func parseConstant(raw json.RawMessage, ordered bool) (constant, error) {
 		if !ok {
 			return constant{}, fmt.Errorf("%w: number %s out of range", ErrCondition, v)
 		}
-		return constant{number: n}, nil
+		c := constant{number: n}
+		c.integer, c.isInteger = wholeNumber(n)
+		return c, nil
 	case bool:
 		if ordered {
 			return constant{}, fmt.Errorf("%w: a boolean has no order", ErrCondition)
@@ -60,23 +73,13 @@ func parseConstant(raw json.RawMessage, ordered bool) (constant, error) {
 	return constant{}, fmt.Errorf("%w: a constant is a string, number or boolean; is_null tests for null", ErrCondition)
 }
 
-// compare orders text against c. ok is false when the text is no number
-// while c is one.
-func (c constant) compare(text string) (int, bool) {
-	if c.number == nil {
-		return strings.Compare(text, c.text), true
-	}
-	n, ok := parseNumber(text)
-	if !ok {
-		return 0, false
-	}
-	return n.Cmp(c.number), true
-}
-
 // key is the constant as the index looks it up under column.
 func (c constant) key(column string) indexKey {
-	if c.number == nil {
-		return indexKey{column: column, text: c.text}
+	switch {
+	case c.number == nil:
+		return indexKey{column: column, kind: textKey, text: c.text}
+	case c.isInteger:
+		return indexKey{column: column, kind: integerKey, integer: c.integer}
 	}
-	return indexKey{column: column, number: true, text: c.number.RatString()}
+	return indexKey{column: column, kind: fractionKey, text: c.number.RatString()}
 }
