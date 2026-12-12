@@ -1,12 +1,15 @@
 package relay
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
 	"github.com/PrototeamHQ/protobase-changes/internal/event"
 	"github.com/PrototeamHQ/protobase-changes/internal/match"
+	"github.com/PrototeamHQ/protobase-changes/internal/token"
 )
 
 // edit is an update of message id that keeps its key, with body.
@@ -91,13 +94,70 @@ func TestBundlesOfOneIntervalGoTogetherAndRowsWithoutAKeyAreHeldAsTheyCame(t *te
 
 func TestBundlesMergeWhatARowDid(t *testing.T) {
 	enter, update, leave := match.Tag{Effect: match.Enter}, match.Tag{Effect: match.Update}, match.Tag{Effect: match.Leave}
-	tagged := func(tag match.Tag) event.Change { return event.Change{Subscriptions: []match.Tag{tag}} }
+	tagged := func(tag match.Tag) event.Change {
+		return event.Change{Subscriptions: []match.Tag{tag}, OldRow: map[string]any{"body": "old"}}
+	}
 	cases := []struct{ earlier, later, want match.Tag }{{enter, update, enter}, {leave, enter, update}, {update, leave, leave}, {enter, leave, leave}}
 	for _, c := range cases {
 		got := merged(tagged(c.earlier), tagged(c.later))
 		if got.Subscriptions[0] != c.want {
 			t.Errorf("%s then %s: %s, want %s", c.earlier.Effect, c.later.Effect, got.Subscriptions[0].Effect, c.want.Effect)
 		}
+		// An enter shows no old row.
+		if (got.OldRow == nil) != (c.want == enter) {
+			t.Errorf("%s then %s: old row %v", c.earlier.Effect, c.later.Effect, got.OldRow)
+		}
+	}
+}
+
+// held holds the changes cs of messages in a bundle keyed by id, each in the
+// subscriptions tags, and answers what it holds by body or operation.
+func held(tags []match.Tag, cs ...change.Change) []string {
+	b := newBundle([]token.Sub{{Resource: "messages", Every: 1000, Key: []string{"id"}}})
+	for i := range cs {
+		c := event.Change{Resource: "messages", Operation: cs[i].Operation, Subscriptions: slices.Clone(tags)}
+		if body, ok := cs[i].NewRow["body"]; ok {
+			c.NewRow = map[string]any{"body": body.Text}
+		}
+		b.hold(rowChange{change: c, row: b.row("messages", &cs[i])})
+	}
+	var out []string
+	for _, c := range b.held {
+		if c.NewRow == nil {
+			out = append(out, string(c.Operation))
+			continue
+		}
+		out = append(out, c.NewRow["body"].(string))
+	}
+	return out
+}
+
+func TestBundlesKeepInOrderWhatATruncateOrAChangedKeyDid(t *testing.T) {
+	tags := []match.Tag{{Effect: match.Update}}
+	// Message 1 becomes message 2.
+	moved := edit("2", "moved")
+	moved.Key = change.Row{"id": {Kind: change.Text, Text: "1"}}
+	moved.OldRowKind, moved.OldRow = change.OldKeyOnly, moved.Key
+	truncate := change.Change{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Truncate}
+	got := held(tags, edit("1", "a"), moved, edit("2", "b"), edit("2", "c"), truncate, edit("2", "d"), edit("1", "e"))
+	if fmt.Sprint(got) != "[a moved c truncate d e]" {
+		t.Fatalf("held %v", got)
+	}
+}
+
+func TestBundlesKeepApartARowsChangesOfOtherSubscriptions(t *testing.T) {
+	b := newBundle([]token.Sub{{Resource: "messages", Every: 1000, Key: []string{"id"}}})
+	c := edit("1", "a")
+	row := b.row("messages", &c)
+	// The row moves from subscription 0 to 1, then leaves 1 too.
+	b.hold(rowChange{change: event.Change{Resource: "messages",
+		Subscriptions: []match.Tag{{ID: 0, Effect: match.Leave}, {ID: 1, Effect: match.Enter}}}, row: row})
+	b.hold(rowChange{change: event.Change{Resource: "messages",
+		Subscriptions: []match.Tag{{ID: 1, Effect: match.Leave}}}, row: row})
+	b.hold(rowChange{change: event.Change{Resource: "messages",
+		Subscriptions: []match.Tag{{ID: 1, Effect: match.Enter}}}, row: row})
+	if len(b.held) != 2 || b.held[0].Subscriptions[0].Effect != match.Leave || b.held[1].Subscriptions[0].Effect != match.Update {
+		t.Fatalf("held %+v, want the move and then the row changed in 1", b.held)
 	}
 }
 

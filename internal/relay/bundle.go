@@ -1,7 +1,7 @@
 package relay
 
 import (
-	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
@@ -22,7 +22,7 @@ const maxEvery = 60000
 // in the order the rows first changed. Ticks fall on whole intervals of the
 // clock, so every bundle of one interval goes at once, in one event, rather
 // than each on a timer of its own. A row is named by the key columns its
-// sub lists; a change of a row without them is held as it is.
+// sub lists; a change that names no one row by them is held as it is.
 type bundle struct {
 	every time.Duration
 	// keys are the columns that name a row, by resource.
@@ -30,8 +30,8 @@ type bundle struct {
 	// next is when it may send again.
 	next time.Time
 	held []event.Change
-	// at is where each named row's change is in held.
-	at map[string]int
+	// at is where each named row's change is in held, by resource.
+	at map[string]map[string]int
 	// last is the latest entry a held change came in, whose cursor the send
 	// carries.
 	last *feed.Entry
@@ -51,11 +51,11 @@ func newBundle(subs []token.Sub) *bundle {
 	if every == 0 {
 		return nil
 	}
-	return &bundle{every: time.Duration(every) * time.Millisecond, keys: keys, at: map[string]int{}}
+	return &bundle{every: time.Duration(every) * time.Millisecond, keys: keys, at: map[string]map[string]int{}}
 }
 
 // rowChange is a change for a registration with the row it changed, named by
-// its key columns; empty when they are unknown.
+// its key columns; empty when it names no one row by them.
 type rowChange struct {
 	change event.Change
 	row    string
@@ -68,29 +68,35 @@ func (b *bundle) columns(resource string) string {
 }
 
 // row names the row of c by the resource's key columns, as the row after
-// the change states them, or before it for a delete; empty when one lacks.
+// the change states them, or before it for a delete. It is empty when c
+// names no one row by them: a truncate, a row that lacks one, or an update
+// that changed one, or whose old row the WAL sent without them.
 func (b *bundle) row(resource string, c *change.Change) string {
 	columns := b.keys[resource]
 	if len(columns) == 0 {
 		return ""
 	}
-	row := c.NewRow
-	if row == nil {
-		row = c.OldRow
+	if c.NewRow == nil {
+		return named(c.OldRow, columns)
 	}
-	parts := []string{resource}
-	for _, column := range columns {
+	name := named(c.NewRow, columns)
+	if c.OldRow != nil && named(c.OldRow, columns) != name {
+		return ""
+	}
+	return name
+}
+
+// named is the values of row's columns as one text; empty when one lacks.
+func named(row change.Row, columns []string) string {
+	values := make([]string, len(columns))
+	for i, column := range columns {
 		v, ok := row[column]
 		if !ok || v.Kind != change.Text {
 			return ""
 		}
-		parts = append(parts, v.Text)
+		values[i] = v.Text
 	}
-	name, err := json.Marshal(parts)
-	if err != nil {
-		panic("relay: a list of strings always encodes")
-	}
-	return string(name)
+	return listed(values)
 }
 
 // take answers the changes of entry to send now: all of them when nothing is
@@ -112,22 +118,49 @@ func (b *bundle) take(entry *feed.Entry, changes []rowChange, now time.Time) []e
 	return nil
 }
 
+// hold keeps c for flush, merged into the held change of its row when that
+// one concerns the same subscriptions. A change that names no one row goes
+// after the rest, and no later change of its resource merges into one held
+// before it, so what a truncate or a changed key did stays in order.
 func (b *bundle) hold(c rowChange) {
+	resource := c.change.Resource
 	if c.row == "" {
+		delete(b.at, resource)
 		b.held = append(b.held, c.change)
 		return
 	}
-	if i, ok := b.at[c.row]; ok {
+	rows := b.at[resource]
+	if i, ok := rows[c.row]; ok && alike(b.held[i].Subscriptions, c.change.Subscriptions) {
 		b.held[i] = merged(b.held[i], c.change)
 		return
 	}
-	b.at[c.row] = len(b.held)
+	if rows == nil {
+		rows = map[string]int{}
+		b.at[resource] = rows
+	}
+	rows[c.row] = len(b.held)
 	b.held = append(b.held, c.change)
 }
 
-// merged is what an earlier and a later change of one row did together: the
-// later one, but a row that entered a subscription and then changed entered
-// it, and one that left it and came back changed in it.
+// alike is whether two changes concern the same subscriptions. A merge keeps
+// the later one's alone, so it would lose what the row did in a
+// subscription only the earlier one concerns.
+func alike(earlier, later []match.Tag) bool {
+	if len(earlier) != len(later) {
+		return false
+	}
+	for _, tag := range later {
+		if !slices.ContainsFunc(earlier, func(was match.Tag) bool { return was.ID == tag.ID }) {
+			return false
+		}
+	}
+	return true
+}
+
+// merged is what an earlier and a later change of one row did together in
+// the same subscriptions: the later one, but a row that entered a
+// subscription and then changed entered it, showing no old row, and one
+// that left it and came back changed in it.
 func merged(earlier, later event.Change) event.Change {
 	for i := range later.Subscriptions {
 		tag := &later.Subscriptions[i]
@@ -140,6 +173,9 @@ func merged(earlier, later event.Change) event.Change {
 				tag.Effect = match.Update
 			}
 		}
+	}
+	if wasIn, _ := event.Sides(later.Subscriptions); !wasIn {
+		later.OldRow = nil
 	}
 	return later
 }
@@ -156,7 +192,7 @@ func (b *bundle) flush(now time.Time) ([]event.Change, *feed.Entry) {
 		return nil, nil
 	}
 	held, last := b.held, b.last
-	b.held, b.at, b.last = nil, map[string]int{}, nil
+	b.held, b.at, b.last = nil, map[string]map[string]int{}, nil
 	// The tick after the one that was due, so a flush a moment late does not
 	// skip a tick; a tick long past starts from now.
 	b.next = b.next.Add(b.every)
