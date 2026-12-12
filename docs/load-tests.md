@@ -27,6 +27,7 @@ The test fails when the relay connection ends, when a change of the quiet app ne
 | huge rows | 50 pages of every blob, then one transaction inserts 20 rows of 10 MB |
 | unindexed live queries | 1,000 pages whose only condition is a range |
 | live queries on absent columns | 100 pages of 999 equalities each, on 99,900 columns the table lacks, then 4 writers insert 10 rows at a time for 15 s |
+| live queries of a whole table | 10,000 pages of every row of the table, then 4 writers insert 10 rows at a time for 15 s |
 | thousands of live queries | 12,000 pages of one user each, then 4 writers insert 10 rows at a time for 15 s |
 | write flood | the pages stay open, and 16 writers insert one row at a time for 15 s |
 | register flood | 30,000 registers sent at once |

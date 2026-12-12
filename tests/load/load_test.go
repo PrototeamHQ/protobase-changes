@@ -187,6 +187,16 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			pages.closeAll(ctx)
 			return fmt.Sprintf("100 pages of 999 equalities each, on 99,900 columns the table lacks, then 4 writers commit %d transactions of 10 rows in 15 s", n)
 		}},
+		{name: "live queries of a whole table", run: func(ctx context.Context) string {
+			snap := mustSnapshot(t, ctx, noisy)
+			for i := range 10000 {
+				pages.openPage(ctx, fmt.Sprint("w", i), snap, []string{"body"}, sub("items", nil))
+			}
+			wait(ctx, 2*time.Second)
+			n := flood(ctx, 4, 15*time.Second, insertTen)
+			pages.closeAll(ctx)
+			return fmt.Sprintf("10,000 pages of every row of the table, then 4 writers commit %d transactions of 10 rows in 15 s", n)
+		}},
 		{name: "thousands of live queries", run: func(ctx context.Context) string {
 			openUsers(ctx, "m", 0, 12000)
 			wait(ctx, 2*time.Second)
