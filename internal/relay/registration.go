@@ -138,8 +138,9 @@ const (
 	invalidCursor
 )
 
-// place sets where r starts in f: after its cursor, or at the floor when
-// its snapshot saw everything the feed no longer holds.
+// place sets where r starts in f: after its cursor, or after the
+// transactions its snapshot saw when it saw everything the feed no longer
+// holds.
 func (r *registration) place(f *feed.Feed, now time.Time) placement {
 	if r.sid != "" && f.Revoked.Revoked(r.sid, now) {
 		return revoked
