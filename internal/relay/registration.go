@@ -1,9 +1,9 @@
 package relay
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pglogrepl"
@@ -66,7 +66,7 @@ func newRegistration(m Message) (r *registration, reason string) {
 	if (m.Snapshot == "") == (m.Cursor == "") {
 		return nil, "a register starts from a snapshot or a cursor, not both"
 	}
-	r = &registration{id: m.ID, subs: subs, fields: m.Fields, fieldSet: strings.Join(m.Fields, "\x00"),
+	r = &registration{id: m.ID, subs: subs, fields: m.Fields, fieldSet: listed(m.Fields),
 		bundle: newBundle(m.Subs), sid: m.Sid, cursor: m.Cursor}
 	if m.Snapshot != "" {
 		seen, err := visibility.Parse(m.Snapshot)
@@ -76,6 +76,15 @@ func newRegistration(m Message) (r *registration, reason string) {
 		r.seen = &seen
 	}
 	return r, ""
+}
+
+// listed is names as one text that no other list of names shares.
+func listed(names []string) string {
+	out, err := json.Marshal(names)
+	if err != nil {
+		panic("relay: a list of strings always encodes")
+	}
+	return string(out)
 }
 
 // placement is where a registration starts in its app's feed.

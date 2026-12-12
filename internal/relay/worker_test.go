@@ -166,12 +166,15 @@ func TestRegistrationsMatchedTogetherEachReadTheirOwnFieldsAndSides(t *testing.T
 		"subs": []map[string]any{{"resource": "messages", "where": where("11")}}}))
 	r.post(register("both", map[string]any{"cursor": seal(f, 100), "fields": []string{"id", "body"},
 		"subs": []map[string]any{{"resource": "messages", "where": where("11")}}}))
+	// A field whose name joins both of those reads a column no table has.
+	r.post(register("joined", map[string]any{"cursor": seal(f, 100), "fields": []string{"id\x00body"},
+		"subs": []map[string]any{{"resource": "messages", "where": where("11")}}}))
 	r.post(register("thin", map[string]any{"cursor": seal(f, 100),
 		"subs": []map[string]any{{"resource": "messages", "where": where("11")}, {"resource": "messages", "where": where("12")}}}))
 	expect(t, r.step())
 	insert(f, 11, 110)
 	sent := r.step()
-	expect(t, sent, "body:11", "both:11", "thin:11")
+	expect(t, sent, "body:11", "both:11", "joined:11", "thin:11")
 	entries := sent[0].(Event).Data.Registrations
 	if got := entries[0].Changes[0].NewRow; fmt.Sprint(got) != "map[body:b11]" {
 		t.Errorf("body read %v", got)
@@ -179,7 +182,10 @@ func TestRegistrationsMatchedTogetherEachReadTheirOwnFieldsAndSides(t *testing.T
 	if got := entries[1].Changes[0].NewRow; fmt.Sprint(got) != "map[body:b11 id:11]" {
 		t.Errorf("both read %v", got)
 	}
-	if c := entries[2].Changes[0]; c.NewRow != nil || len(c.Subscriptions) != 1 || c.Subscriptions[0].ID != 0 {
+	if got := entries[2].Changes[0].NewRow; got != nil {
+		t.Errorf("joined read %v", got)
+	}
+	if c := entries[3].Changes[0]; c.NewRow != nil || len(c.Subscriptions) != 1 || c.Subscriptions[0].ID != 0 {
 		t.Errorf("thin read %+v", c)
 	}
 }

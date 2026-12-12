@@ -2,7 +2,6 @@ package relay
 
 import (
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
@@ -65,7 +64,7 @@ type rowChange struct {
 // columns are the key columns of resource as one text, by which bundles
 // that name its rows alike share a row's name.
 func (b *bundle) columns(resource string) string {
-	return strings.Join(b.keys[resource], "\x00")
+	return listed(b.keys[resource])
 }
 
 // row names the row of c by the resource's key columns, as the row after
