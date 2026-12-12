@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -131,6 +132,29 @@ func TestRegistersWaitForTheFeed(t *testing.T) {
 	expect(t, r.step(), "r1:11")
 }
 
+func TestARegisterFromASnapshotOutlastsTheDropOfWhatItSaw(t *testing.T) {
+	f := newFeed(t, 10)
+	for xid := uint32(11); xid <= 20; xid++ {
+		insert(f, xid, pglogrepl.LSN(10*xid))
+	}
+	r := newRelay(t, f)
+	r.post(register("x", map[string]any{"snapshot": "21:21:"}))
+	ctx := context.Background()
+	if err := r.w.receive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.w.place(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A transaction comes in before the registration first reads, and the
+	// full tail drops its oldest, which the snapshot saw.
+	insert(f, 21, 210)
+	if err := r.w.deliver(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, r.sent, "x:21")
+}
+
 func TestRefusedRegisters(t *testing.T) {
 	f := newFeed(t, 10)
 	r := newRelay(t, f)
@@ -195,7 +219,6 @@ func TestALiveQueryWithNothingToLookItUpByIsRefused(t *testing.T) {
 	f := newFeed(t, 10)
 	r := newRelay(t, f)
 	cases := map[string][]map[string]any{
-		"every row":       {{"resource": "messages"}},
 		"a range":         {{"resource": "messages", "where": map[string]any{"gt": []any{"id", 5}}}},
 		"an or":           {{"resource": "messages", "where": map[string]any{"or": []any{inRoom, map[string]any{"eq": []any{"id", 1}}}}}},
 		"one of its subs": {{"resource": "messages", "where": inRoom}, {"resource": "reactions", "where": map[string]any{"is_null": "deleted_at"}}},
@@ -207,6 +230,25 @@ func TestALiveQueryWithNothingToLookItUpByIsRefused(t *testing.T) {
 		if n, ok := sent[0].(Notice); len(sent) != 1 || !ok || n.Type != RefusedType || !strings.Contains(n.Reason, "live query of "+resource) {
 			t.Errorf("%s: sent %+v, want refused naming %s", name, sent, resource)
 		}
+	}
+}
+
+func TestALiveQueryOfEveryRowIsServedWithinTheAppsBounds(t *testing.T) {
+	f := newFeed(t, 10)
+	f.App.Live.Queries = intPtr(2)
+	r := newRelay(t, f)
+	// One leaves its where out, and one gives it as null.
+	r.post(register("left-out", map[string]any{"cursor": seal(f, 100), "subs": []map[string]any{{"resource": "messages"}}}))
+	expect(t, r.step())
+	r.post(register("null", map[string]any{"cursor": seal(f, 100), "subs": []map[string]any{{"resource": "messages", "where": nil}}}))
+	expect(t, r.step())
+	insert(f, 11, 110)
+	expect(t, r.step(), "left-out:11", "null:11")
+
+	// Each counts as one of the app's live queries, as any other does.
+	r.post(register("more", map[string]any{"cursor": seal(f, 100), "subs": []map[string]any{{"resource": "messages"}}}))
+	if sent := r.step(); !refusedFor(sent, "more", "live.queries") {
+		t.Fatalf("sent %+v, want more refused", sent)
 	}
 }
 

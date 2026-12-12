@@ -33,7 +33,7 @@ var limited = Limits{
 func decodeLimited(t *testing.T, msgs ...pglogrepl.Message) ([]*change.Transaction, []map[string]any) {
 	t.Helper()
 	var logged bytes.Buffer
-	d := New(slog.New(slog.NewJSONHandler(&logged, nil)), limited)
+	d := New(slog.New(slog.NewJSONHandler(&logged, nil)), limited, noPrimaryKey)
 	var txs []*change.Transaction
 	for _, m := range msgs {
 		tx, err := d.Decode(m)
