@@ -25,7 +25,10 @@ type Decoder struct {
 	limits    Limits
 	relations map[uint32]relationDef
 	open      *change.Transaction
-	warnings  *limiter
+	// cutAway is about the memory the open transaction's changes cut to
+	// their keys gave up, which its marker counts if it overflows.
+	cutAway  int64
+	warnings *limiter
 }
 
 // relationDef is a table definition with the columns every change under it shares.
@@ -53,6 +56,7 @@ func (d *Decoder) Decode(msg pglogrepl.Message) (*change.Transaction, error) {
 			return nil, fmt.Errorf("begin of transaction %d inside transaction %d", m.Xid, d.open.Xid)
 		}
 		d.open = &change.Transaction{Xid: m.Xid, CommitLSN: m.FinalLSN, CommitTime: m.CommitTime}
+		d.cutAway = 0
 		return nil, nil
 	case *pglogrepl.CommitMessage:
 		return d.commit(m)

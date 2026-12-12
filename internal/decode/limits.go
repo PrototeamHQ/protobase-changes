@@ -30,6 +30,7 @@ func (d *Decoder) add(tx *change.Transaction, c change.Change) {
 	if !kept && size > d.limits.Row {
 		cut(&c)
 		d.warnRow(tx, &c, size)
+		d.cutAway += size - c.Size()
 	}
 	if tx.Oversized != nil && !kept {
 		note(tx.Oversized, &c, size)
@@ -57,9 +58,10 @@ func (d *Decoder) addMessage(tx *change.Transaction, m change.Message) {
 
 // oversize turns tx into its marker: it keeps only the changes of the kept
 // tables and the messages of the kept prefixes, each message where it was
-// among the changes kept.
+// among the changes kept. The marker counts the changes cut to their keys
+// so far at their size before the cut, as it counts those cut later.
 func (d *Decoder) oversize(tx *change.Transaction) {
-	o := &change.Oversized{}
+	o := &change.Oversized{Bytes: d.cutAway}
 	var changes []change.Change
 	// keptBefore[i] counts the changes kept before change i.
 	keptBefore := make([]int, len(tx.Changes)+1)

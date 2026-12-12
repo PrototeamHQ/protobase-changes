@@ -126,6 +126,28 @@ func TestATransactionPastItsLimitKeepsOnlyItsMarkerAndWhatIsAlwaysKept(t *testin
 	}
 }
 
+func TestTheMarkerCountsARowCutToItsKeyAtItsSizeBeforeTheCut(t *testing.T) {
+	big := insert("z", strings.Repeat("x", 3000))
+	var small []pglogrepl.Message
+	for i := range 10 {
+		small = append(small, insert(string(rune('a'+i)), strings.Repeat("b", 100)))
+	}
+	bytes := map[string]int64{}
+	for name, rows := range map[string][]pglogrepl.Message{
+		"cut first": append([]pglogrepl.Message{big}, small...),
+		"cut last":  append(append([]pglogrepl.Message{}, small...), big),
+	} {
+		txs, _ := decodeLimited(t, append(append([]pglogrepl.Message{relation('d'), begin()}, rows...), commit())...)
+		if txs[0].Oversized == nil {
+			t.Fatalf("%s: not oversized", name)
+		}
+		bytes[name] = txs[0].Oversized.Bytes
+	}
+	if bytes["cut first"] != bytes["cut last"] || bytes["cut first"] < 3000 {
+		t.Fatalf("marker bytes %v, want the same whatever the order, the large row's 3,000 included", bytes)
+	}
+}
+
 func TestARowOfReplicaIdentityFullCutToItsKeyKeepsNothing(t *testing.T) {
 	rel := relation('f')
 	for _, c := range rel.Columns {
