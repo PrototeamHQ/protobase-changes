@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
+	"github.com/PrototeamHQ/protobase-changes/internal/event"
 )
 
 func TestEventsStayWithinTheirBoundAndAnEntryPastItEndsItsQuery(t *testing.T) {
@@ -47,6 +48,32 @@ func TestEventsStayWithinTheirBoundAndAnEntryPastItEndsItsQuery(t *testing.T) {
 	}
 	if len(sizes) != 3 {
 		t.Errorf("sent %d messages, want two events and a gap", len(sizes))
+	}
+}
+
+func TestAnEntryThatFillsAnEventToItsBoundIsSent(t *testing.T) {
+	f := newFeed(t, 10)
+	r := newRelay(t, f)
+	insert(f, 11, 110)
+	entries, _ := f.Since(100)
+	item := Entry{ID: "r1", Cursor: entries[0].Cursor, Changes: []event.Change{{Resource: "messages"}}}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := json.Marshal(encodedEvent{Envelope: r.w.envelope(entries[0]), Data: encodedData{Registrations: []json.RawMessage{raw}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.w.maxEvent = len(full)
+	if err := r.w.sendEntries(context.Background(), entries[0], []Entry{item}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.sent) != 1 {
+		t.Fatalf("sent %+v, want one event", r.sent)
+	}
+	if _, ok := r.sent[0].(Event); !ok {
+		t.Fatalf("sent %+v, want the event", r.sent[0])
 	}
 }
 

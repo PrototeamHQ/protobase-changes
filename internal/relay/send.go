@@ -21,7 +21,8 @@ func (w *worker) sendEntries(ctx context.Context, entry *feed.Entry, items []Ent
 		return nil
 	}
 	envelope := w.envelope(entry)
-	empty, err := json.Marshal(encodedEvent{Envelope: envelope})
+	// An event's entries are a list, so an empty one is its least.
+	empty, err := json.Marshal(encodedEvent{Envelope: envelope, Data: encodedData{Registrations: []json.RawMessage{}}})
 	if err != nil {
 		return err
 	}
