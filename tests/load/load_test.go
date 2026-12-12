@@ -64,8 +64,14 @@ func TestLoad(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	// The first probes reach the relay once the service has caught up.
-	wait(ctx, 3*time.Second)
+	// The first probes reach the relay once the service has caught up, and
+	// after the page reads again if its snapshot came before the stream
+	// started. The rows it read are never sent: by the take they are older
+	// than the second it leaves them, so they do not count as missed.
+	if !p.waitHeard(ctx, time.Minute) {
+		t.Fatal("no change of the quiet app reached the relay within a minute")
+	}
+	wait(ctx, 2*time.Second)
 	p.take()
 	relay.take()
 	s.stats.takePeak()

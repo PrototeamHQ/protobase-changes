@@ -82,6 +82,25 @@ func (p *probe) heard(id string, at time.Time) {
 	p.latencies = append(p.latencies, max(0, at.Sub(committed)))
 }
 
+// waitHeard waits up to d for the first row to reach the relay, and reports
+// whether one did.
+func (p *probe) waitHeard(ctx context.Context, d time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	for {
+		p.mu.Lock()
+		heard := len(p.latencies) > 0
+		p.mu.Unlock()
+		if heard {
+			return true
+		}
+		wait(ctx, 100*time.Millisecond)
+		if ctx.Err() != nil {
+			return false
+		}
+	}
+}
+
 // probeResult is what the quiet app saw over one phase.
 type probeResult struct {
 	writes, slowWrites int
