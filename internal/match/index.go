@@ -83,24 +83,37 @@ func NewIndex(subs []Subscription) *Index {
 func (ix *Index) Has(resource string) bool { return ix.resources[resource] != nil }
 
 // anchor finds an equality or IN that the whole condition requires: the
-// first one among the conditions joined by AND at its top.
+// first equality among the conditions joined by AND at its top, else the
+// first IN.
 func anchor(c *Condition) (string, []constant, bool) {
-	if c == nil {
-		return "", nil, false
-	}
 	var in *Condition
-	for _, part := range conjuncts(c, nil) {
-		if part.op == opEq {
-			return part.column, part.values, true
+	for _, term := range anchors(c) {
+		if term.op == opEq {
+			return term.column, term.values, true
 		}
-		if part.op == opIn && in == nil {
-			in = part
+		if in == nil {
+			in = term
 		}
 	}
 	if in == nil {
 		return "", nil, false
 	}
 	return in.column, in.values, true
+}
+
+// anchors are the equalities and INs among the conditions joined by AND at
+// the top of c, each of which the whole condition requires.
+func anchors(c *Condition) []*Condition {
+	if c == nil {
+		return nil
+	}
+	var out []*Condition
+	for _, term := range conjuncts(c, nil) {
+		if term.op == opEq || term.op == opIn {
+			out = append(out, term)
+		}
+	}
+	return out
 }
 
 func conjuncts(c *Condition, into []*Condition) []*Condition {

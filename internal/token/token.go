@@ -52,16 +52,30 @@ type claims struct {
 	Subs    []Sub   `json:"subs"`
 }
 
-// Sub is one subscription as a token lists it.
+// Sub is one subscription as a token lists it. Every and Key are for the
+// relay's registrations: send its changes at most once per Every
+// milliseconds, the latest change of each row, a row named by the values of
+// its Key columns.
 type Sub struct {
 	Resource string          `json:"resource"`
 	Where    json.RawMessage `json:"where"`
+	Every    int             `json:"every,omitempty"`
+	Key      []string        `json:"key,omitempty"`
 }
 
 // Subscriptions compiles subs into an index, each with its position as its
 // id. A sub without a resource fails with ErrInvalid, and conditions that do
 // not compile with ErrConditions.
 func Subscriptions(subs []Sub) (*match.Index, error) {
+	out, err := Compiled(subs)
+	if err != nil {
+		return nil, err
+	}
+	return match.NewIndex(out), nil
+}
+
+// Compiled compiles subs as Subscriptions does, without indexing them.
+func Compiled(subs []Sub) ([]match.Subscription, error) {
 	out := make([]match.Subscription, len(subs))
 	for i, sub := range subs {
 		if sub.Resource == "" {
@@ -77,7 +91,7 @@ func Subscriptions(subs []Sub) (*match.Index, error) {
 		}
 		out[i].Where = where
 	}
-	return match.NewIndex(out), nil
+	return out, nil
 }
 
 // Decrypt opens a compact JWE of alg dir and enc A256GCM under any key of the
