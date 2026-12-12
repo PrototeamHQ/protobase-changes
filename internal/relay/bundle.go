@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -160,7 +161,9 @@ func alike(earlier, later []match.Tag) bool {
 // merged is what an earlier and a later change of one row did together in
 // the same subscriptions: the later one, but a row that entered a
 // subscription and then changed entered it, showing no old row, and one
-// that left it and came back changed in it.
+// that left it and came back changed in it. An update's new row keeps what
+// the earlier one sent of a column it leaves out, a large value it left
+// unchanged, which the WAL did not repeat.
 func merged(earlier, later event.Change) event.Change {
 	for i := range later.Subscriptions {
 		tag := &later.Subscriptions[i]
@@ -176,6 +179,16 @@ func merged(earlier, later event.Change) event.Change {
 	}
 	if wasIn, _ := event.Sides(later.Subscriptions); !wasIn {
 		later.OldRow = nil
+	}
+	if later.Operation == change.Update && later.NewRow != nil {
+		// A copy: registrations that read a change alike share its rows.
+		row := maps.Clone(later.NewRow)
+		for column, v := range earlier.NewRow {
+			if _, ok := row[column]; !ok {
+				row[column] = v
+			}
+		}
+		later.NewRow = row
 	}
 	return later
 }

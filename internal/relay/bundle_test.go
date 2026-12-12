@@ -110,6 +110,24 @@ func TestBundlesMergeWhatARowDid(t *testing.T) {
 	}
 }
 
+func TestBundlesKeepALargeValueAnUpdateLeftUnchanged(t *testing.T) {
+	tags := []match.Tag{{Effect: match.Update}}
+	earlier := event.Change{Operation: change.Update, Subscriptions: tags, NewRow: map[string]any{"body": "long", "title": "a", "note": "x"}}
+	// The later update left body unchanged and set note to null.
+	later := event.Change{Operation: change.Update, Subscriptions: slices.Clone(tags), NewRow: map[string]any{"title": "b", "note": nil}}
+	got := merged(earlier, later)
+	if fmt.Sprint(got.NewRow) != "map[body:long note:<nil> title:b]" {
+		t.Fatalf("merged new row %v", got.NewRow)
+	}
+	if len(later.NewRow) != 2 {
+		t.Fatalf("merging changed the later row %v, which other registrations share", later.NewRow)
+	}
+	deleted := merged(earlier, event.Change{Operation: change.Delete, Subscriptions: []match.Tag{{Effect: match.Leave}}})
+	if deleted.NewRow != nil {
+		t.Fatalf("a delete got the new row %v", deleted.NewRow)
+	}
+}
+
 // held holds the changes cs of messages in a bundle keyed by id, each in the
 // subscriptions tags, and answers what it holds by body or operation.
 func held(tags []match.Tag, cs ...change.Change) []string {
