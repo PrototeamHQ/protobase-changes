@@ -89,8 +89,7 @@ func (h *hookReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// types lists the type and row id of every event received, in order. The
-// test table has REPLICA IDENTITY FULL, whose changes carry no key.
+// types lists the type and row id of every event received, in order.
 func (h *hookReceiver) types() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

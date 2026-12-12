@@ -62,7 +62,8 @@ type Column struct {
 	// the length of a varchar, or -1 for none.
 	Type     uint32
 	Modifier int32
-	// Key marks a column of the replica identity key.
+	// Key marks a column of the key: the replica identity key, or under
+	// REPLICA IDENTITY FULL the table's primary key.
 	Key bool
 }
 
@@ -73,8 +74,11 @@ type Change struct {
 	// Columns are the table's columns at this change, in table order. Changes
 	// under the same table definition share the slice.
 	Columns []Column
-	// Key holds the replica identity key columns. It is empty for a truncate
-	// and for a table under REPLICA IDENTITY FULL, whose WAL names no key.
+	// Key holds the key columns: those of the replica identity key, or under
+	// REPLICA IDENTITY FULL, whose WAL names no key, those of the table's
+	// primary key as the catalogue holds it when the table's definition
+	// arrives. It is empty for a truncate and for a table under FULL
+	// identity without a primary key.
 	Key        Row
 	OldRowKind OldRowKind
 	OldRow     Row

@@ -1,6 +1,7 @@
 package decode
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"reflect"
@@ -38,9 +39,19 @@ var (
 
 func v(s string) change.Value { return change.Value{Kind: change.Text, Text: s} }
 
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// noPrimaryKey is the catalogue of a database whose tables have no primary key.
+func noPrimaryKey(uint32) ([]string, error) { return nil, nil }
+
 func feed(t *testing.T, msgs ...pglogrepl.Message) []*change.Transaction {
 	t.Helper()
-	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return feedWith(t, noPrimaryKey, msgs...)
+}
+
+func feedWith(t *testing.T, primaryKey PrimaryKey, msgs ...pglogrepl.Message) []*change.Transaction {
+	t.Helper()
+	d := New(quiet, primaryKey)
 	var txs []*change.Transaction
 	for _, m := range msgs {
 		tx, err := d.Decode(m)
@@ -115,12 +126,77 @@ func TestDecodesATransaction(t *testing.T) {
 	}
 }
 
-func TestFullReplicaIdentityHasNoKey(t *testing.T) {
+// fullRelation is relation under REPLICA IDENTITY FULL, where pgoutput flags
+// every column.
+func fullRelation() *pglogrepl.RelationMessage {
 	rel := relation('f')
 	for _, c := range rel.Columns {
 		c.Flags = 1
 	}
-	txs := feed(t, rel, begin(),
+	return rel
+}
+
+func TestFullReplicaIdentityKeysByThePrimaryKey(t *testing.T) {
+	var asked []uint32
+	primaryKey := func(id uint32) ([]string, error) {
+		asked = append(asked, id)
+		return []string{"id"}, nil
+	}
+	txs := feedWith(t, primaryKey, fullRelation(), begin(),
+		&pglogrepl.InsertMessage{RelationID: 7, Tuple: tuple(text("1"), text("hi"), null)},
+		&pglogrepl.UpdateMessage{RelationID: 7, OldTupleType: 'O', OldTuple: tuple(text("1"), text("hi"), null),
+			NewTuple: tuple(text("1"), text("hey"), null)},
+		&pglogrepl.UpdateMessage{RelationID: 7, OldTupleType: 'O', OldTuple: tuple(text("1"), text("hey"), null),
+			NewTuple: tuple(text("2"), text("hey"), null)},
+		&pglogrepl.DeleteMessage{RelationID: 7, OldTupleType: 'O', OldTuple: tuple(text("2"), text("hey"), null)},
+		commit())
+	if !reflect.DeepEqual(asked, []uint32{7}) {
+		t.Fatalf("asked the primary key of %v, want [7] once", asked)
+	}
+	table := change.Table{Schema: "public", Name: "messages"}
+	cols := []change.Column{
+		{Name: "id", Type: 23, Modifier: -1, Key: true},
+		{Name: "body", Type: 25, Modifier: -1},
+		{Name: "note", Type: 1043, Modifier: 104},
+	}
+	nul := change.Value{Kind: change.Null}
+	want := []change.Change{
+		{Table: table, Operation: change.Insert, Columns: cols, Key: change.Row{"id": v("1")},
+			NewRow: change.Row{"id": v("1"), "body": v("hi"), "note": nul}},
+		{Table: table, Operation: change.Update, Columns: cols, Key: change.Row{"id": v("1")},
+			OldRowKind: change.OldFull, OldRow: change.Row{"id": v("1"), "body": v("hi"), "note": nul},
+			NewRow: change.Row{"id": v("1"), "body": v("hey"), "note": nul}},
+		// A key change is keyed by the old row, as under the default identity.
+		{Table: table, Operation: change.Update, Columns: cols, Key: change.Row{"id": v("1")},
+			OldRowKind: change.OldFull, OldRow: change.Row{"id": v("1"), "body": v("hey"), "note": nul},
+			NewRow: change.Row{"id": v("2"), "body": v("hey"), "note": nul}},
+		{Table: table, Operation: change.Delete, Columns: cols, Key: change.Row{"id": v("2")},
+			OldRowKind: change.OldFull, OldRow: change.Row{"id": v("2"), "body": v("hey"), "note": nul}},
+	}
+	if !reflect.DeepEqual(txs[0].Changes, want) {
+		t.Fatalf("changes\n got %+v\nwant %+v", txs[0].Changes, want)
+	}
+}
+
+func TestFullReplicaIdentityReadsThePrimaryKeyOfEachDefinition(t *testing.T) {
+	keys := [][]string{{"id"}, {"id", "body"}}
+	primaryKey := func(uint32) ([]string, error) {
+		k := keys[0]
+		keys = keys[1:]
+		return k, nil
+	}
+	insert := &pglogrepl.InsertMessage{RelationID: 7, Tuple: tuple(text("1"), text("hi"), null)}
+	txs := feedWith(t, primaryKey, fullRelation(), begin(), insert, commit(), fullRelation(), begin(), insert, commit())
+	if got := txs[0].Changes[0].Key; !reflect.DeepEqual(got, change.Row{"id": v("1")}) {
+		t.Fatalf("first key %v", got)
+	}
+	if got := txs[1].Changes[0].Key; !reflect.DeepEqual(got, change.Row{"id": v("1"), "body": v("hi")}) {
+		t.Fatalf("key after the new definition %v", got)
+	}
+}
+
+func TestFullReplicaIdentityWithoutPrimaryKeyHasNoKey(t *testing.T) {
+	txs := feed(t, fullRelation(), begin(),
 		&pglogrepl.DeleteMessage{RelationID: 7, OldTupleType: 'O', OldTuple: tuple(text("3"), text("bye"), null)},
 		commit())
 	c := txs[0].Changes[0]
@@ -129,8 +205,23 @@ func TestFullReplicaIdentityHasNoKey(t *testing.T) {
 	}
 	for _, col := range c.Columns {
 		if col.Key {
-			t.Fatalf("column %s is a key column under REPLICA IDENTITY FULL", col.Name)
+			t.Fatalf("column %s is a key column of a table without a primary key", col.Name)
 		}
+	}
+}
+
+func TestDefaultReplicaIdentityLeavesTheCatalogue(t *testing.T) {
+	primaryKey := func(uint32) ([]string, error) {
+		t.Fatal("read the primary key under the default replica identity")
+		return nil, nil
+	}
+	feedWith(t, primaryKey, relation('d'))
+}
+
+func TestFailsWhenThePrimaryKeyCannotBeRead(t *testing.T) {
+	d := New(quiet, func(uint32) ([]string, error) { return nil, errors.New("connection refused") })
+	if _, err := d.Decode(fullRelation()); err == nil {
+		t.Fatal("decoded a relation whose primary key could not be read")
 	}
 }
 
@@ -142,7 +233,7 @@ func TestIgnoresNonTransactionalMessages(t *testing.T) {
 }
 
 func TestRefusesChangesOutsideATransaction(t *testing.T) {
-	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d := New(quiet, noPrimaryKey)
 	if _, err := d.Decode(relation('d')); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +246,7 @@ func TestRefusesChangesOutsideATransaction(t *testing.T) {
 }
 
 func TestRefusesUnknownRelations(t *testing.T) {
-	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d := New(quiet, noPrimaryKey)
 	if _, err := d.Decode(begin()); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +256,7 @@ func TestRefusesUnknownRelations(t *testing.T) {
 }
 
 func TestOpenFromBeginToCommit(t *testing.T) {
-	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d := New(quiet, noPrimaryKey)
 	steps := []struct {
 		msg  pglogrepl.Message
 		open bool
