@@ -60,6 +60,23 @@ func TestParseQuotas(t *testing.T) {
 	}
 }
 
+func TestParseSizes(t *testing.T) {
+	c, err := Parse(strings.NewReader(withApp(`"max_row_bytes": 100000, "max_transaction_bytes": 200000, "tail_bytes": 300000`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Apps[0]; a.RowLimit() != 100000 || a.TransactionLimit() != 200000 || a.TailLimit() != 300000 {
+		t.Fatalf("sizes %d %d %d", a.RowLimit(), a.TransactionLimit(), a.TailLimit())
+	}
+	c, err = Parse(strings.NewReader(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Apps[0]; a.RowLimit() != DefaultMaxRowBytes || a.TransactionLimit() != DefaultMaxTransactionBytes || a.TailLimit() != DefaultTailBytes {
+		t.Fatalf("sizes left out are %d %d %d, want the defaults", a.RowLimit(), a.TransactionLimit(), a.TailLimit())
+	}
+}
+
 func TestParseLive(t *testing.T) {
 	c, err := Parse(strings.NewReader(withApp(`"live": {"transaction_rows": 50, "transaction_tests": 2000, "lag_seconds": 4, "queries": 3, "query_terms": 40, "terms": 90}`)))
 	if err != nil {
@@ -98,6 +115,9 @@ func TestParseRefuses(t *testing.T) {
 		"store kind":                 withApp(`"store": {"kind": "mysql", "url": "x"}`),
 		"live rows":                  withApp(`"live": {"transaction_rows": 0}`),
 		"live tests":                 withApp(`"live": {"transaction_tests": -1}`),
+		"row bytes too small":        withApp(`"max_row_bytes": 1000`),
+		"tail bytes too small":       withApp(`"tail_bytes": 0`),
+		"row past transaction":       withApp(`"max_row_bytes": 20000000`),
 		"live unknown":               withApp(`"live": {"rows": 5}`),
 		"live lag":                   withApp(`"live": {"lag_seconds": 0}`),
 		"live queries":               withApp(`"live": {"queries": 0}`),

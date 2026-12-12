@@ -82,6 +82,10 @@ type Change struct {
 	// Cascade and RestartIdentity are the options of a truncate.
 	Cascade         bool
 	RestartIdentity bool
+	// TooLarge marks a change whose rows took more than the service holds
+	// of one: it keeps only Key, OldRow where it is only the key, and the
+	// key columns of NewRow.
+	TooLarge bool
 }
 
 // Message is a transactional logical message the app emitted with a known
@@ -101,4 +105,39 @@ type Transaction struct {
 	CommitTime time.Time
 	Changes    []Change
 	Messages   []Message
+	// Oversized is set for a transaction larger than the service holds of
+	// one: then Changes and Messages hold only what is always kept.
+	Oversized *Oversized
+	// Cut lists the tables it holds only keys of the changes of, once each:
+	// those of its changes cut to their keys and of its marker.
+	Cut []Table
+	// Size is about the memory its changes and messages take.
+	Size int64
+}
+
+// Oversized is what is kept of a transaction larger than the service holds
+// of one, besides the changes and messages it always keeps.
+type Oversized struct {
+	// Tables are the tables it changed, in the order it first changed them,
+	// each with its columns at that first change.
+	Tables []TableColumns
+	// Changes counts its row changes and truncates, and Bytes is about the
+	// memory they would have taken.
+	Changes int
+	Bytes   int64
+}
+
+// TableColumns is a table with its columns.
+type TableColumns struct {
+	Table   Table
+	Columns []Column
+}
+
+// Count is the number of row changes and truncates of tx, those that are not
+// kept of an oversized one included.
+func (tx *Transaction) Count() int {
+	if tx.Oversized != nil {
+		return len(tx.Changes) + tx.Oversized.Changes
+	}
+	return len(tx.Changes)
 }

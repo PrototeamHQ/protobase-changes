@@ -14,6 +14,10 @@ const (
 	// fieldSeq is the change's position in its transaction.
 	fieldSeq       = "seq"
 	fieldOperation = "operation"
+	// tooLarge is the operation of a change the service did not hold whole:
+	// a row change with only its keys, or the one row of a table an
+	// oversized transaction changed, without any.
+	tooLarge = "too_large"
 	// fieldActor is the content of the transaction's last protobase_actor
 	// message before the change.
 	fieldActor = "actor"

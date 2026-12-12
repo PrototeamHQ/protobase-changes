@@ -13,7 +13,8 @@ import (
 )
 
 // Types names the event types a change of a resource raises, such as
-// orders.paid for an order whose status turned paid.
+// orders.paid for an order whose status turned paid. A TooLarge change
+// raises each type it may, since its rows cannot be tested.
 type Types func(resource string, c *change.Change) []string
 
 // Named makes one event per change of entry's transaction and per type that
@@ -28,16 +29,17 @@ func Named(source string, entry *feed.Entry, payload token.Payload, types Types)
 		actorOf = actors(tx)
 	}
 	var out []Event
-	for i := range tx.Changes {
-		c := &tx.Changes[i]
+	changes := withMarker(tx)
+	for i := range changes {
+		c := &changes[i]
 		resource, ok := Resource(c.Table)
 		if !ok {
 			continue
 		}
 		for _, typ := range types(resource, c) {
-			data := Change{Resource: resource, Operation: c.Operation, Key: values(c.Key)}
+			data := Change{Resource: resource, Operation: c.Operation, Key: values(c.Key), TooLarge: c.TooLarge}
 			if payload == token.Raw {
-				data.OldRow, data.NewRow, data.Actor = values(c.OldRow), values(c.NewRow), actorOf[i]
+				data.OldRow, data.NewRow, data.Actor = values(c.OldRow), values(c.NewRow), actorAt(actorOf, i)
 			}
 			out = append(out, Event{
 				SpecVersion:     "1.0",

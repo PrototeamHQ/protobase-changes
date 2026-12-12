@@ -19,6 +19,9 @@ import (
 type phase struct {
 	name string
 	run  func(ctx context.Context) string
+	// maxRise, when set, bounds how far the service's memory may rise over
+	// the phase above where it started.
+	maxRise int64
 }
 
 // TestLoad runs each phase in turn and reports, for each, what the quiet app
@@ -31,7 +34,8 @@ func TestLoad(t *testing.T) {
 	server := serverURL(t)
 	quietDB := newAppDB(t, ctx, server, "load_quiet", "CREATE TABLE items (id bigint PRIMARY KEY, tenant int NOT NULL, body text)")
 	noisyDB := newAppDB(t, ctx, server, "load_noisy", `CREATE TABLE items (id bigint PRIMARY KEY, tenant int NOT NULL, user_id int NOT NULL, body text);
-		CREATE TABLE blobs (id int PRIMARY KEY, tenant int NOT NULL, data text)`)
+		CREATE TABLE blobs (id int PRIMARY KEY, tenant int NOT NULL, data text);
+		CREATE TABLE bulk (id bigint PRIMARY KEY, body text)`)
 	s := startService(t, []appDB{quietDB, noisyDB})
 	quiet, noisy := pool(t, ctx, quietDB), pool(t, ctx, noisyDB)
 
@@ -65,7 +69,7 @@ func TestLoad(t *testing.T) {
 
 	report := newReport()
 	for _, ph := range phases(t, noisy, noisyPages) {
-		cpu, start := s.stats.cpu(), time.Now()
+		cpu, start, before := s.stats.cpu(), time.Now(), s.stats.rss()
 		note := ph.run(ctx)
 		// Changes already in flight settle before the phase is measured.
 		wait(ctx, 3*time.Second)
@@ -73,6 +77,13 @@ func TestLoad(t *testing.T) {
 		counts, sizes := relay.take()
 		r := row{phase: ph.name, note: note, probe: p.take(), counts: counts, sizes: sizes,
 			peak: s.stats.takePeak(), cpu: s.stats.cpu() - cpu, elapsed: elapsed}
+		if ph.maxRise > 0 {
+			rise := r.peak - before
+			r.note += fmt.Sprintf("; the service's memory rose %d MiB", rise>>20)
+			if rise > ph.maxRise {
+				t.Errorf("%s: the service's memory rose %d MiB, more than %d MiB", ph.name, rise>>20, ph.maxRise>>20)
+			}
+		}
 		report.add(r)
 		t.Log(r.String())
 		if r.probe.missing > 0 || r.probe.maxDelay > time.Second {
@@ -110,11 +121,16 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 	var nextID atomic.Int64
 	nextID.Store(10_000_000)
 	return []phase{
-		{"baseline", func(ctx context.Context) string {
+		{name: "baseline", run: func(ctx context.Context) string {
 			wait(ctx, 5*time.Second)
 			return "nothing else runs"
 		}},
-		{"huge transaction", func(ctx context.Context) string {
+		{name: "million-row transaction", maxRise: 64 << 20, run: func(ctx context.Context) string {
+			exec(ctx, "INSERT INTO bulk SELECT g, repeat('x', 100) FROM generate_series(1, 1000000) g")
+			wait(ctx, 10*time.Second)
+			return "no page is open; one transaction inserts 1,000,000 rows of 100 bytes, which the service keeps as a marker of its table"
+		}},
+		{name: "huge transaction", run: func(ctx context.Context) string {
 			openUsers(ctx, "u", 0, 1000)
 			wait(ctx, 2*time.Second)
 			exec(ctx, "INSERT INTO items SELECT g, 1, g % 1000, repeat('x', 100) FROM generate_series(1, 1000000) g")
@@ -122,7 +138,7 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			pages.closeAll(ctx)
 			return "1,000 pages, each of one user, then one transaction inserts 1,000,000 rows, 1,000 for each user"
 		}},
-		{"huge rows", func(ctx context.Context) string {
+		{name: "huge rows", run: func(ctx context.Context) string {
 			snap := mustSnapshot(t, ctx, noisy)
 			for i := range 50 {
 				pages.openPage(ctx, fmt.Sprint("b", i), snap, []string{"data"}, sub("blobs", eq("tenant", 1)))
@@ -133,7 +149,7 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			pages.closeAll(ctx)
 			return "50 pages of every blob, then one transaction inserts 20 rows of 10 MB"
 		}},
-		{"unindexed live queries", func(ctx context.Context) string {
+		{name: "unindexed live queries", run: func(ctx context.Context) string {
 			snap := mustSnapshot(t, ctx, noisy)
 			for i := range 1000 {
 				pages.openPage(ctx, fmt.Sprint("x", i), snap, []string{"body"}, sub("items", map[string]any{"gt": []any{"id", i}}))
@@ -142,7 +158,7 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			pages.closeAll(ctx)
 			return "1,000 pages whose only condition is a range"
 		}},
-		{"thousands of live queries", func(ctx context.Context) string {
+		{name: "thousands of live queries", run: func(ctx context.Context) string {
 			openUsers(ctx, "m", 0, 12000)
 			wait(ctx, 2*time.Second)
 			n := flood(ctx, 4, 15*time.Second, func(ctx context.Context) error {
@@ -155,7 +171,7 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			})
 			return fmt.Sprintf("12,000 pages of one user each, then 4 writers commit %d transactions of 10 rows in 15 s", n)
 		}},
-		{"write flood", func(ctx context.Context) string {
+		{name: "write flood", run: func(ctx context.Context) string {
 			n := flood(ctx, 16, 15*time.Second, func(ctx context.Context) error {
 				id := nextID.Add(1)
 				_, err := noisy.Exec(ctx, "INSERT INTO items (id, tenant, user_id, body) VALUES ($1, 1, $2, 'w')", id, id%12000)
@@ -164,7 +180,7 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			pages.closeAll(ctx)
 			return fmt.Sprintf("the pages stay open, and 16 writers commit %d one-row transactions in 15 s", n)
 		}},
-		{"register flood", func(ctx context.Context) string {
+		{name: "register flood", run: func(ctx context.Context) string {
 			wait(ctx, 2*time.Second)
 			openUsers(ctx, "f", 0, 30000)
 			wait(ctx, 5*time.Second)

@@ -84,6 +84,15 @@ func (s *segment) tables() (map[change.Table][]event, error) {
 				byTable[c.Table] = append(byTable[c.Table], event{tx: tx, seq: seq, step: next + seq, change: c, actor: actor})
 			}
 		}
+		// An oversized transaction leaves one row of each table it changed,
+		// after its kept changes, as the hole where its changes would be.
+		if o := tx.Oversized; o != nil {
+			for j, t := range o.Tables {
+				seq := len(tx.Changes) + j
+				c := &change.Change{Table: t.Table, Columns: t.Columns, TooLarge: true}
+				byTable[t.Table] = append(byTable[t.Table], event{tx: tx, seq: seq, step: len(tx.Messages) + seq, change: c})
+			}
+		}
 	}
 	return byTable, nil
 }

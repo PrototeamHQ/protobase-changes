@@ -266,3 +266,48 @@ func TestNotStarted(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestAChangeTooLargeToHoldEndsTheStreamsThatReadItsTable(t *testing.T) {
+	cases := map[string]func(f *feed.Feed){
+		"row": func(f *feed.Feed) {
+			f.Append(&change.Transaction{CommitLSN: 120, EndLSN: 128, Changes: []change.Change{
+				{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Update,
+					Key: change.Row{"id": {Kind: change.Text, Text: "7"}}, TooLarge: true},
+			}, Cut: []change.Table{{Schema: "public", Name: "messages"}}})
+		},
+		"transaction": func(f *feed.Feed) {
+			f.Append(&change.Transaction{CommitLSN: 120, EndLSN: 128, Oversized: &change.Oversized{
+				Tables: []change.TableColumns{{Table: change.Table{Schema: "public", Name: "messages"}}}, Changes: 1000000,
+			}, Cut: []change.Table{{Schema: "public", Name: "messages"}}})
+		},
+	}
+	for name, cut := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFeed(t, 10)
+			s, err := Open(f, tok(), "", time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unread, err := Open(f, token.Token{Session: "s9", Expiry: time.Now().Add(time.Hour), Payload: token.Thin,
+				Subscriptions: match.NewIndex([]match.Subscription{{Resource: "secrets"}})}, "", time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			on(f, 110, "messages")
+			cut(f)
+			if _, err := s.Next(context.Background(), time.Minute, 100); !errors.Is(err, ErrGone) {
+				t.Fatalf("got %v, want ErrGone", err)
+			}
+			if got := next(t, unread, 100); len(got) != 1 || got[0].Type != event.PositionType {
+				t.Fatalf("a stream of another table got %v, want a position", types(got))
+			}
+			// Resuming before the cut gets 410 at once, so a WebSocket's upgrade is refused.
+			if _, err := Open(f, tok(), f.Cursors.Seal(cursor.Position{Epoch: epoch, LSN: 110}), time.Now); !errors.Is(err, ErrGone) {
+				t.Fatalf("resuming before the cut got %v, want ErrGone", err)
+			}
+			if _, err := Open(f, tok(), f.Cursors.Seal(cursor.Position{Epoch: epoch, LSN: 120}), time.Now); err != nil {
+				t.Fatalf("resuming past the cut: %v", err)
+			}
+		})
+	}
+}

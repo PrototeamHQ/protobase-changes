@@ -10,8 +10,14 @@ type item pglogrepl.LSN
 
 func (i item) Commit() pglogrepl.LSN { return pglogrepl.LSN(i) }
 
+// Size makes each item take a tenth of its position, in bytes.
+func (i item) Size() int64 { return int64(i) / 10 }
+
+// unbounded is a bound of bytes no test reaches.
+const unbounded = 1 << 62
+
 func TestSinceKeepsTheLatest(t *testing.T) {
-	tl := New[item](3)
+	tl := New[item](3, unbounded)
 	if _, ok := tl.Newest(); ok {
 		t.Fatal("empty tail has a newest item")
 	}
@@ -35,7 +41,7 @@ func TestSinceKeepsTheLatest(t *testing.T) {
 }
 
 func TestSinceReportsDroppedItems(t *testing.T) {
-	tl := New[item](2)
+	tl := New[item](2, unbounded)
 	for _, l := range []item{10, 20, 30} {
 		tl.Append(l)
 	}
@@ -45,7 +51,7 @@ func TestSinceReportsDroppedItems(t *testing.T) {
 }
 
 func TestRaiseRefusesWhatCameBefore(t *testing.T) {
-	tl := New[item](5)
+	tl := New[item](5, unbounded)
 	tl.Raise(100)
 	if _, ok := tl.Since(99); ok {
 		t.Fatal("Since(99) is ok below the floor")
@@ -61,7 +67,7 @@ func TestRaiseRefusesWhatCameBefore(t *testing.T) {
 }
 
 func TestChangedClosesOnAppend(t *testing.T) {
-	tl := New[item](1)
+	tl := New[item](1, unbounded)
 	ch := tl.Changed()
 	select {
 	case <-ch:
@@ -73,7 +79,7 @@ func TestChangedClosesOnAppend(t *testing.T) {
 }
 
 func TestResetDropsEverythingAndWakesWaiters(t *testing.T) {
-	tl := New[item](5)
+	tl := New[item](5, unbounded)
 	tl.Append(10)
 	tl.Append(20)
 	changed := tl.Changed()
@@ -99,7 +105,7 @@ func TestResetDropsEverythingAndWakesWaiters(t *testing.T) {
 }
 
 func TestFloorIsTheNewestDroppedCommit(t *testing.T) {
-	tl := New[item](2)
+	tl := New[item](2, unbounded)
 	tl.Raise(5)
 	tl.Append(10)
 	tl.Append(20)
@@ -113,7 +119,7 @@ func TestFloorIsTheNewestDroppedCommit(t *testing.T) {
 }
 
 func TestWakeClosesChangedWithoutAnItem(t *testing.T) {
-	tl := New[item](1)
+	tl := New[item](1, unbounded)
 	ch := tl.Changed()
 	tl.Wake()
 	<-ch
@@ -123,13 +129,37 @@ func TestWakeClosesChangedWithoutAnItem(t *testing.T) {
 }
 
 func TestAppendReturnsTheDroppedItem(t *testing.T) {
-	tl := New[item](2)
+	tl := New[item](2, unbounded)
 	for _, l := range []item{10, 20} {
-		if _, ok := tl.Append(l); ok {
-			t.Fatalf("appending %v dropped an item", l)
+		if dropped := tl.Append(l); len(dropped) != 0 {
+			t.Fatalf("appending %v dropped %v", l, dropped)
 		}
 	}
-	if dropped, ok := tl.Append(30); !ok || dropped != 10 {
-		t.Fatalf("dropped %v %v, want 10", dropped, ok)
+	if dropped := tl.Append(30); len(dropped) != 1 || dropped[0] != 10 {
+		t.Fatalf("dropped %v, want 10", dropped)
+	}
+}
+
+func TestTheTailIsBoundedByBytesAndKeepsTheNewest(t *testing.T) {
+	tl := New[item](10, 7)
+	tl.Append(10)
+	tl.Append(20)
+	tl.Append(30)
+	// 1, 2 and 3 bytes: all fit in 7. Then 40 takes 4, so 10 and 20 go.
+	if dropped := tl.Append(40); len(dropped) != 2 || dropped[0] != 10 || dropped[1] != 20 {
+		t.Fatalf("dropped %v, want 10 and 20", dropped)
+	}
+	if got, ok := tl.Since(20); !ok || len(got) != 2 || got[0] != 30 {
+		t.Fatalf("Since(20) = %v %v", got, ok)
+	}
+	if _, ok := tl.Since(19); ok {
+		t.Fatal("Since(19) is ok though 20 was dropped")
+	}
+	// One item past the bound alone is still kept, the newest.
+	if dropped := tl.Append(900); len(dropped) != 2 {
+		t.Fatalf("dropped %v, want 30 and 40", dropped)
+	}
+	if got, ok := tl.Newest(); !ok || got != 900 {
+		t.Fatalf("newest %v", got)
 	}
 }
