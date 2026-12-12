@@ -26,6 +26,10 @@ func (s *segment) add(tx *change.Transaction, now time.Time) {
 	for _, c := range tx.Changes {
 		s.bytes += changeOverhead + rowBytes(c.Key) + rowBytes(c.OldRow) + rowBytes(c.NewRow)
 	}
+	// An oversized transaction leaves one row of each table it changed.
+	if o := tx.Oversized; o != nil {
+		s.bytes += int64(len(o.Tables)) * changeOverhead
+	}
 }
 
 func rowBytes(r change.Row) int64 {

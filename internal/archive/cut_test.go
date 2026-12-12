@@ -31,3 +31,13 @@ func TestTheArchiveRecordsWhatWasTooLargeToHoldAsAHole(t *testing.T) {
 		t.Errorf("the change after the hole is %v", rows[3])
 	}
 }
+
+func TestASegmentCountsTheRowsAnOversizedTransactionLeaves(t *testing.T) {
+	var s segment
+	s.add(&change.Transaction{Oversized: &change.Oversized{Tables: []change.TableColumns{
+		{Table: change.Table{Schema: "public", Name: "messages"}}, {Table: change.Table{Schema: "public", Name: "notes"}},
+	}}}, time.Now())
+	if s.bytes != 2*changeOverhead {
+		t.Fatalf("segment bytes %d, want two rows' worth", s.bytes)
+	}
+}
