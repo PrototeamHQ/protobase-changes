@@ -32,12 +32,14 @@ type Message struct {
 	// ID is the relay's id of the registration, unique within the app.
 	ID string `json:"id"`
 	// The rest is for a register: the live token's subscriptions, the
-	// columns each change carries, the session or that it has none, and the
-	// snapshot the page read, or the cursor it resumes after.
+	// columns each change carries, the session or that it has none, the
+	// access the token was granted under, if it names one, and the snapshot
+	// the page read, or the cursor it resumes after.
 	Subs      []token.Sub `json:"subs"`
 	Fields    []string    `json:"fields"`
 	Sid       string      `json:"sid"`
 	Anonymous bool        `json:"anonymous"`
+	Access    *string     `json:"access"`
 	Snapshot  string      `json:"snapshot"`
 	Cursor    string      `json:"cursor"`
 }

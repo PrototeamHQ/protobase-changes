@@ -329,12 +329,12 @@ func (w *worker) dropBelow(ctx context.Context, floor pglogrepl.LSN) error {
 	return nil
 }
 
-// dropRevoked ends the registrations whose session was revoked with revoked.
+// dropRevoked ends the registrations whose session or access was revoked
+// with revoked.
 func (w *worker) dropRevoked(ctx context.Context) error {
 	now := w.now()
 	for _, id := range w.sortedIDs() {
-		sid := w.regs[id].sid
-		if sid == "" || !w.feed.Revoked.Revoked(sid, now) {
+		if !w.regs[id].revoked(w.feed.Revoked, now) {
 			continue
 		}
 		w.drop(id)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
 	"github.com/PrototeamHQ/protobase-changes/internal/match"
+	"github.com/PrototeamHQ/protobase-changes/internal/revoke"
 	"github.com/PrototeamHQ/protobase-changes/internal/token"
 	"github.com/PrototeamHQ/protobase-changes/internal/visibility"
 )
@@ -26,8 +27,10 @@ type registration struct {
 	// bundle holds its changes between sends when it asks for at most one
 	// send per interval; nil sends each transaction as it comes.
 	bundle *bundle
-	// sid is the session that revokes it, empty for an anonymous one.
-	sid string
+	// revokedBy are the sids of changes.revocations that end it: its
+	// session's, none for an anonymous one, and AccessPrefix and its access,
+	// when it names one.
+	revokedBy []string
 	// seen is the snapshot the page read, whose transactions it already has;
 	// nil when it resumes from cursor.
 	seen   *visibility.Snapshot
@@ -79,11 +82,14 @@ func newRegistration(m Message) (r *registration, reason string) {
 	if (m.Sid == "") == !m.Anonymous {
 		return nil, "a register names a sid or is anonymous, not both"
 	}
+	if m.Access != nil && *m.Access == "" {
+		return nil, "access is empty"
+	}
 	if (m.Snapshot == "") == (m.Cursor == "") {
 		return nil, "a register starts from a snapshot or a cursor, not both"
 	}
 	r = &registration{id: m.ID, subs: subs, fields: m.Fields, fieldSet: listed(m.Fields),
-		bundle: newBundle(m.Subs), sid: m.Sid, cursor: m.Cursor, terms: terms(subs, m)}
+		bundle: newBundle(m.Subs), revokedBy: revokedBy(m), cursor: m.Cursor, terms: terms(subs, m)}
 	if m.Snapshot != "" {
 		seen, err := visibility.Parse(m.Snapshot)
 		if err != nil {
@@ -92,6 +98,29 @@ func newRegistration(m Message) (r *registration, reason string) {
 		r.seen = &seen
 	}
 	return r, ""
+}
+
+// AccessPrefix starts the sid of a revocation that ends every registration
+// granted under the access that follows it, such as access:7f3a for the
+// registrations whose register names access 7f3a, anonymous or not.
+const AccessPrefix = "access:"
+
+// revokedBy are the sids of the revocations that end the registration m
+// registers.
+func revokedBy(m Message) []string {
+	var out []string
+	if m.Sid != "" {
+		out = append(out, m.Sid)
+	}
+	if m.Access != nil {
+		out = append(out, AccessPrefix+*m.Access)
+	}
+	return out
+}
+
+// revoked reports whether a revocation in force in set ends r.
+func (r *registration) revoked(set *revoke.Set, now time.Time) bool {
+	return slices.ContainsFunc(r.revokedBy, func(sid string) bool { return set.Revoked(sid, now) })
 }
 
 // listed is names as one text that no other list of names shares.
@@ -142,7 +171,7 @@ const (
 // transactions its snapshot saw when it saw everything the feed no longer
 // holds.
 func (r *registration) place(f *feed.Feed, now time.Time) placement {
-	if r.sid != "" && f.Revoked.Revoked(r.sid, now) {
+	if r.revoked(f.Revoked, now) {
 		return revoked
 	}
 	if r.seen != nil {
