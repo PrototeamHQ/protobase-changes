@@ -180,17 +180,38 @@ func (s *Shared) Match(resource string, c *change.Change, into []Owned) []Owned 
 	for e := range r.scan {
 		test(e)
 	}
-	for column := range r.columns {
-		for _, row := range [2]*view{before, after} {
+	for _, row := range [2]*view{before, after} {
+		r.eachColumn(row, func(column string) {
 			keys, n := rowKeys(column, row)
 			for _, key := range keys[:n] {
 				for e := range r.lookup[key] {
 					test(e)
 				}
 			}
-		}
+		})
 	}
 	return sortOwned(into, start)
+}
+
+// eachColumn calls f with each column the resource's subscriptions are
+// looked up by that row may hold a value of. It goes through the fewer of
+// row's columns and those, so a change costs no more lookups than it has
+// columns, however many columns the subscriptions name.
+func (r *sharedResource) eachColumn(row *view, f func(column string)) {
+	if row == nil {
+		return
+	}
+	if len(row.row) >= len(r.columns) {
+		for column := range r.columns {
+			f(column)
+		}
+		return
+	}
+	for column := range row.row {
+		if r.columns[column] > 0 {
+			f(column)
+		}
+	}
 }
 
 // Tests counts the terms of the subscriptions Match tested, as Terms
