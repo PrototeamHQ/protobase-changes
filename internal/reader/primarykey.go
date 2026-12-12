@@ -18,6 +18,7 @@ type primaryKeys struct {
 
 // columns returns the names of the primary key columns of the table with
 // OID relationID, or none when it has no primary key or no longer exists.
+// Columns an INCLUDE clause adds to the index are not part of the key.
 func (p *primaryKeys) columns(ctx context.Context, relationID uint32) ([]string, error) {
 	if p.conn == nil {
 		conn, err := pgx.Connect(ctx, p.url)
@@ -28,9 +29,10 @@ func (p *primaryKeys) columns(ctx context.Context, relationID uint32) ([]string,
 	}
 	rows, err := p.conn.Query(ctx, `
 		SELECT a.attname FROM pg_index i
-		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-		WHERE i.indrelid = $1 AND i.indisprimary
-		ORDER BY a.attnum`, relationID)
+		CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k (attnum, position)
+		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+		WHERE i.indrelid = $1 AND i.indisprimary AND k.position <= i.indnkeyatts
+		ORDER BY k.position`, relationID)
 	if err != nil {
 		return nil, err
 	}

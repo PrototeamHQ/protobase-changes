@@ -17,7 +17,7 @@ import (
 
 // TestFullReplicaIdentityKeysByThePrimaryKey reads a table under REPLICA
 // IDENTITY FULL, whose WAL names no key, and keys its changes by the primary
-// key the catalogue holds.
+// key the catalogue holds, without the columns its index includes.
 func TestFullReplicaIdentityKeysByThePrimaryKey(t *testing.T) {
 	url := databaseURL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -26,6 +26,8 @@ func TestFullReplicaIdentityKeysByThePrimaryKey(t *testing.T) {
 	name := fmt.Sprintf("pcs_test_%d", time.Now().UnixNano())
 	setUp(t, ctx, db, name)
 	exec(t, ctx, db, fmt.Sprintf("ALTER TABLE %s REPLICA IDENTITY FULL", name))
+	// A column the index includes is not part of the key.
+	exec(t, ctx, db, fmt.Sprintf("ALTER TABLE %[1]s DROP CONSTRAINT %[1]s_pkey, ADD PRIMARY KEY (id) INCLUDE (body)", name))
 	app := config.App{Name: "test", DatabaseURL: url, Slot: name, Publication: name, TailTransactions: 100}
 	f := newFeed(t, app)
 	stop := start(t, ctx, reader.New(app, f, slog.New(slog.NewTextHandler(io.Discard, nil)), nil))

@@ -4,6 +4,7 @@ package decode
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pglogrepl"
@@ -98,7 +99,9 @@ func (d *Decoder) relation(m *pglogrepl.RelationMessage) error {
 // keyColumns names the columns that identify a row of the table. Under
 // REPLICA IDENTITY FULL pgoutput flags every column, so the key is the
 // table's primary key as the catalogue holds it now; a table without one has
-// no key there.
+// no key there. The catalogue may already be ahead of the definition, such as
+// after a rename of a key column: then the table has no key either, rather
+// than an incomplete one, until pgoutput sends the definition that follows.
 func (d *Decoder) keyColumns(m *pglogrepl.RelationMessage) ([]string, error) {
 	if m.ReplicaIdentity != identityFull {
 		return flaggedKey(m), nil
@@ -109,6 +112,11 @@ func (d *Decoder) keyColumns(m *pglogrepl.RelationMessage) ([]string, error) {
 	}
 	if len(names) == 0 {
 		return nil, nil
+	}
+	for _, name := range names {
+		if !slices.ContainsFunc(m.Columns, func(c *pglogrepl.RelationMessageColumn) bool { return c.Name == name }) {
+			return nil, nil
+		}
 	}
 	return names, nil
 }

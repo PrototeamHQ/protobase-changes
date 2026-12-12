@@ -210,6 +210,23 @@ func TestFullReplicaIdentityWithoutPrimaryKeyHasNoKey(t *testing.T) {
 	}
 }
 
+func TestFullReplicaIdentityWithAPrimaryKeyAheadOfTheDefinitionHasNoKey(t *testing.T) {
+	// The catalogue already holds the rename of id to message_id.
+	primaryKey := func(uint32) ([]string, error) { return []string{"message_id"}, nil }
+	txs := feedWith(t, primaryKey, fullRelation(), begin(),
+		&pglogrepl.InsertMessage{RelationID: 7, Tuple: tuple(text("1"), text("hi"), null)},
+		commit())
+	c := txs[0].Changes[0]
+	if c.Key != nil {
+		t.Fatalf("key %v from a primary key the definition does not hold", c.Key)
+	}
+	for _, col := range c.Columns {
+		if col.Key {
+			t.Fatalf("column %s is a key column", col.Name)
+		}
+	}
+}
+
 func TestDefaultReplicaIdentityLeavesTheCatalogue(t *testing.T) {
 	primaryKey := func(uint32) ([]string, error) {
 		t.Fatal("read the primary key under the default replica identity")
