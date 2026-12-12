@@ -46,7 +46,16 @@ func TestStartupRefuses(t *testing.T) {
 	if err := run(app); err == nil || !strings.Contains(err.Error(), "does not publish changes.revocations") {
 		t.Fatalf("publication without the revocations: %v", err)
 	}
-	for suffix, revocations := range map[string]string{"filtered": "changes.revocations WHERE (exp > 0)", "narrow": "changes.revocations (sid)"} {
+	narrowed := map[string]string{"filtered": "changes.revocations WHERE (exp > 0)", "narrow": "changes.revocations (sid)"}
+	var version int
+	if err := db.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version < 150000 {
+		// Row filters and column lists came in Postgres 15.
+		narrowed = nil
+	}
+	for suffix, revocations := range narrowed {
 		exec(t, ctx, db, fmt.Sprintf("CREATE PUBLICATION %s_%s FOR TABLE %s, %s", name, suffix, name, revocations))
 		t.Cleanup(func() { exec(t, context.Background(), db, "DROP PUBLICATION "+name+"_"+suffix) })
 		app.Publication = name + "_" + suffix

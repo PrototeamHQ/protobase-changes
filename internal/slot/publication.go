@@ -29,7 +29,8 @@ func CheckPublication(ctx context.Context, conn *pgconn.PgConn, name string) err
 		return fmt.Errorf("read publication %s: %w", name, err)
 	}
 	if len(rows) == 0 {
-		return fmt.Errorf("publication %s does not exist: run CREATE PUBLICATION %s FOR TABLES IN SCHEMA public, TABLE %s", name, name, revocations)
+		return fmt.Errorf("publication %s does not exist: run CREATE PUBLICATION %s FOR TABLES IN SCHEMA public, TABLE %s, "+
+			"or on Postgres 14, which publishes no schema, CREATE PUBLICATION %s FOR TABLE with each table the app serves and %s", name, name, revocations, name, revocations)
 	}
 	for i, label := range []string{"insert", "update", "delete", "truncate"} {
 		if string(rows[0][i+1]) != "t" {
