@@ -60,8 +60,11 @@ func newRegistration(m Message) (r *registration, reason string) {
 	if err != nil {
 		return nil, "a subscription names no resource"
 	}
+	// A sub with no where follows every row of its resource, with no
+	// condition to test a change against, so only a where that has nothing to
+	// look it up by is refused.
 	for _, sub := range subs {
-		if !match.LookedUp(sub.Where) {
+		if sub.Where != nil && !match.LookedUp(sub.Where) {
 			return nil, unindexedReason(sub.Resource)
 		}
 	}
@@ -101,12 +104,13 @@ func listed(names []string) string {
 }
 
 // terms counts a registration's terms: those of its subscriptions'
-// conditions, as match.Terms counts them, its subs' key columns and its
-// fields.
+// conditions, as match.Terms counts them, but at least one for each, as a
+// sub of every row still takes an entry in the index and a test of each
+// change of its resource; its subs' key columns and its fields.
 func terms(subs []match.Subscription, m Message) int {
 	n := len(m.Fields)
 	for _, sub := range subs {
-		n += match.Terms(sub.Where)
+		n += max(1, match.Terms(sub.Where))
 	}
 	for _, sub := range m.Subs {
 		n += len(sub.Key)
@@ -114,8 +118,8 @@ func terms(subs []match.Subscription, m Message) int {
 	return n
 }
 
-// unindexedReason is why a live query of resource with no equality to look
-// it up by is refused, and how to make it one that is not.
+// unindexedReason is why a live query of resource whose where has no
+// equality to look it up by is refused, and how to make it one that is not.
 func unindexedReason(resource string) string {
 	return fmt.Sprintf("the live query of %s requires no column to equal a value, so every change of %s would be tested against it: "+
 		"start its where with eq or in, joined by and at the top, such as on the tenant, the person or the record the page shows", resource, resource)
