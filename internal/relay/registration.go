@@ -104,12 +104,13 @@ func listed(names []string) string {
 }
 
 // terms counts a registration's terms: those of its subscriptions'
-// conditions, as match.Terms counts them, its subs' key columns and its
-// fields.
+// conditions, as match.Terms counts them, but at least one for each, as a
+// sub of every row still takes an entry in the index and a test of each
+// change of its resource; its subs' key columns and its fields.
 func terms(subs []match.Subscription, m Message) int {
 	n := len(m.Fields)
 	for _, sub := range subs {
-		n += match.Terms(sub.Where)
+		n += max(1, match.Terms(sub.Where))
 	}
 	for _, sub := range m.Subs {
 		n += len(sub.Key)

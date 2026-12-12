@@ -10,8 +10,11 @@ import (
 
 // refusedFor reports whether sent is one refusal of id whose reason names bound.
 func refusedFor(sent []any, id, bound string) bool {
+	if len(sent) != 1 {
+		return false
+	}
 	n, ok := sent[0].(Notice)
-	return len(sent) == 1 && ok && n.Type == RefusedType && n.ID == id && strings.Contains(n.Reason, bound)
+	return ok && n.Type == RefusedType && n.ID == id && strings.Contains(n.Reason, bound)
 }
 
 func TestALiveQueryOfMoreTermsThanItsBoundIsRefused(t *testing.T) {
@@ -27,6 +30,33 @@ func TestALiveQueryOfMoreTermsThanItsBoundIsRefused(t *testing.T) {
 	r.post(register("wide", map[string]any{"cursor": seal(f, 100), "subs": subs, "fields": []string{"body"}}))
 	if sent := r.step(); !refusedFor(sent, "wide", "live.query_terms") {
 		t.Fatalf("sent %+v, want wide refused", sent)
+	}
+}
+
+func TestASubOfEveryRowCountsOneTerm(t *testing.T) {
+	f := newFeed(t, 10)
+	f.App.Live.QueryTerms = intPtr(2)
+	f.App.Live.Terms = intPtr(3)
+	r := newRelay(t, f)
+	every := map[string]any{"resource": "messages"}
+	registerSubs := func(id string, n int) {
+		subs := make([]map[string]any, n)
+		for i := range subs {
+			subs[i] = every
+		}
+		r.post(register(id, map[string]any{"cursor": seal(f, 100), "subs": subs}))
+	}
+	registerSubs("two", 2)
+	expect(t, r.step())
+	registerSubs("three", 3)
+	if sent := r.step(); !refusedFor(sent, "three", "live.query_terms") {
+		t.Fatalf("sent %+v, want three refused", sent)
+	}
+	registerSubs("one", 1)
+	expect(t, r.step())
+	registerSubs("more", 1)
+	if sent := r.step(); !refusedFor(sent, "more", "live.terms") {
+		t.Fatalf("sent %+v, want more refused", sent)
 	}
 }
 
