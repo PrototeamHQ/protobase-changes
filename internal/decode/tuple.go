@@ -2,6 +2,7 @@ package decode
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pglogrepl"
 
@@ -12,27 +13,38 @@ import (
 const (
 	identityDefault = 'd'
 	identityIndex   = 'i'
+	identityFull    = 'f'
 )
 
 // keyColumnFlag marks a column of the replica identity key.
 const keyColumnFlag = 1
 
-// columns describes a relation's columns. Under REPLICA IDENTITY FULL no
-// column is a key column, as key leaves the key empty there.
-func columns(rel *pglogrepl.RelationMessage) []change.Column {
-	keyed := hasKey(rel)
+// columns describes a relation's columns, marking those keyNames names.
+func columns(rel *pglogrepl.RelationMessage, keyNames []string) []change.Column {
 	cols := make([]change.Column, len(rel.Columns))
 	for i, meta := range rel.Columns {
 		cols[i] = change.Column{
 			Name: meta.Name, Type: meta.DataType, Modifier: meta.TypeModifier,
-			Key: keyed && meta.Flags&keyColumnFlag != 0,
+			Key: slices.Contains(keyNames, meta.Name),
 		}
 	}
 	return cols
 }
 
-func hasKey(rel *pglogrepl.RelationMessage) bool {
-	return rel.ReplicaIdentity == identityDefault || rel.ReplicaIdentity == identityIndex
+// flaggedKey names the columns pgoutput flags as the replica identity key,
+// under DEFAULT or INDEX identity, which may be none. Under NOTHING there is
+// no key, so it returns nil.
+func flaggedKey(rel *pglogrepl.RelationMessage) []string {
+	if rel.ReplicaIdentity != identityDefault && rel.ReplicaIdentity != identityIndex {
+		return nil
+	}
+	names := []string{}
+	for _, meta := range rel.Columns {
+		if meta.Flags&keyColumnFlag != 0 {
+			names = append(names, meta.Name)
+		}
+	}
+	return names
 }
 
 func table(rel *pglogrepl.RelationMessage) change.Table {
@@ -80,19 +92,16 @@ func oldRow(rel *pglogrepl.RelationMessage, tupleType uint8, tuple *pglogrepl.Tu
 	return change.NoOldRow, nil
 }
 
-// key picks the replica identity key out of a row. Under REPLICA IDENTITY FULL
-// pgoutput flags every column, so the WAL names no key and it stays empty.
-func key(rel *pglogrepl.RelationMessage, r change.Row) change.Row {
-	if !hasKey(rel) {
+// key picks the relation's key columns out of a row, or returns nil for a
+// relation without a key.
+func key(rel relationDef, r change.Row) change.Row {
+	if rel.key == nil {
 		return nil
 	}
 	k := change.Row{}
-	for _, meta := range rel.Columns {
-		if meta.Flags&keyColumnFlag == 0 {
-			continue
-		}
-		if v, ok := r[meta.Name]; ok {
-			k[meta.Name] = v
+	for _, name := range rel.key {
+		if v, ok := r[name]; ok {
+			k[name] = v
 		}
 	}
 	return k
