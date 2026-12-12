@@ -101,14 +101,10 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 	if due == 0 {
 		return nil, over
 	}
-	// The service holds no rows of a transaction past its bound: its live
-	// queries read again.
-	if o := entry.Tx.Oversized; o != nil {
-		tables := make([]change.Table, len(o.Tables))
-		for i, t := range o.Tables {
-			tables[i] = t.Table
-		}
-		over = append(over, w.dueOn(tables, ids)...)
+	// The service holds only the keys of the changes of a table it cut, or
+	// none of them: its live queries read again, all found in one pass.
+	if len(entry.Tx.Cut) > 0 {
+		over = append(over, w.dueOn(entry.Tx.Cut, ids)...)
 	}
 	rows, budget := w.feed.App.Live.Rows(), uint64(w.feed.App.Live.Tests())
 	tested := w.index.Tests()
@@ -127,9 +123,9 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 		if !ok {
 			continue
 		}
-		// A row cut to its key meets no condition the service can test.
+		// A row cut to its key meets no condition the service can test, and
+		// the live queries of its table are out already.
 		if c.TooLarge {
-			over = append(over, w.dueOn([]change.Table{c.Table}, ids)...)
 			continue
 		}
 		w.hits = w.index.Match(resource, c, w.hits[:0])
