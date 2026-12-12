@@ -212,6 +212,28 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			pages.closeAll(ctx)
 			return fmt.Sprintf("the pages stay open, and 16 writers commit %d one-row transactions in 15 s", n)
 		}},
+		{name: "pages opened while the tail is full", noGap: true, run: func(ctx context.Context) string {
+			// Rows of 8 KB fill the noisy app's 64 MiB tail within seconds,
+			// after which each transaction drops the oldest.
+			insertWide := func(ctx context.Context) error {
+				var rows []string
+				for range 10 {
+					rows = append(rows, fmt.Sprintf("(%d, 1, %d, repeat('x', 8000))", nextID.Add(1), nextID.Load()%12000))
+				}
+				_, err := noisy.Exec(ctx, "INSERT INTO items (id, tenant, user_id, body) VALUES "+strings.Join(rows, ","))
+				return err
+			}
+			written := make(chan int64, 1)
+			go func() { written <- flood(ctx, 2, 20*time.Second, insertWide) }()
+			wait(ctx, 8*time.Second)
+			snap := mustSnapshot(t, ctx, noisy)
+			for i := range 5000 {
+				pages.openPage(ctx, fmt.Sprint("t", i), snap, nil, sub("items", and(eq("tenant", 1), eq("user_id", i))))
+			}
+			n := <-written
+			pages.closeAll(ctx)
+			return fmt.Sprintf("2 writers commit %d transactions of 10 rows of 8 KB in 20 s, which fill the tail; 8 s in, 5,000 pages of one user each open", n)
+		}},
 		{name: "register flood", run: func(ctx context.Context) string {
 			wait(ctx, 2*time.Second)
 			openUsers(ctx, "f", 0, 30000)
