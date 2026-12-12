@@ -45,17 +45,24 @@ func TestPublicationOfListedTables(t *testing.T) {
 	exec(t, ctx, db, fmt.Sprintf("INSERT INTO %s (id, body) VALUES (1, 'hi')", name))
 	sid := "s-" + name
 	exec(t, ctx, db, fmt.Sprintf("INSERT INTO changes.revocations (sid, exp) VALUES ('%s', %d)", sid, time.Now().Add(time.Hour).Unix()))
-	waitFor(t, ctx, f, func() bool { return f.Revoked.Revoked(sid, time.Now()) })
-
-	entries, ok := f.Since(from.LSN)
-	if !ok {
-		t.Fatal("the feed dropped the transactions")
-	}
+	// The feed records a revocation before it holds its transaction, so the
+	// wait is for the transaction.
 	var tables []string
-	for _, e := range entries {
-		for _, c := range e.Tx.Changes {
-			tables = append(tables, c.Table.Schema+"."+c.Table.Name)
+	waitFor(t, ctx, f, func() bool {
+		entries, ok := f.Since(from.LSN)
+		if !ok {
+			t.Fatal("the feed dropped the transactions")
 		}
+		tables = nil
+		for _, e := range entries {
+			for _, c := range e.Tx.Changes {
+				tables = append(tables, c.Table.Schema+"."+c.Table.Name)
+			}
+		}
+		return len(tables) > 0 && tables[len(tables)-1] == "changes.revocations"
+	})
+	if !f.Revoked.Revoked(sid, time.Now()) {
+		t.Fatal("the revocation was not recorded")
 	}
 	if want := fmt.Sprint([]string{"public." + name, "changes.revocations"}); fmt.Sprint(tables) != want {
 		t.Fatalf("streamed changes of %v, want %s", tables, want)
