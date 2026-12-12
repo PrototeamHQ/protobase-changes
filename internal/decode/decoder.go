@@ -87,6 +87,7 @@ func (d *Decoder) commit(m *pglogrepl.CommitMessage) (*change.Transaction, error
 		d.warnOversized(tx)
 	}
 	tx.Cut = cutTables(tx)
+	tx.Size += tx.MarkerSize()
 	return tx, nil
 }
 

@@ -111,7 +111,8 @@ type Transaction struct {
 	// Cut lists the tables it holds only keys of the changes of, once each:
 	// those of its changes cut to their keys and of its marker.
 	Cut []Table
-	// Size is about the memory its changes and messages take.
+	// Size is about the memory its changes and messages take, and its
+	// MarkerSize.
 	Size int64
 }
 

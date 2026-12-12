@@ -117,7 +117,8 @@ func TestATransactionPastItsLimitKeepsOnlyItsMarkerAndWhatIsAlwaysKept(t *testin
 	if len(tx.Cut) != 1 || tx.Cut[0].Name != "messages" {
 		t.Fatalf("cut tables %v", tx.Cut)
 	}
-	if tx.Count() != 22 || tx.Size > 2000 || o.Bytes < 20*600 {
+	kept := tx.Changes[0].Size() + tx.Changes[1].Size() + tx.Messages[0].Size()
+	if tx.Count() != 22 || tx.Size != kept+tx.MarkerSize() || o.Bytes < 20*600 {
 		t.Fatalf("count %d, size %d, marker bytes %d", tx.Count(), tx.Size, o.Bytes)
 	}
 	if len(warnings) != 1 || warnings[0]["changes"] != float64(20) || warnings[0]["max_transaction_bytes"] != float64(5000) {

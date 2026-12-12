@@ -6,6 +6,7 @@ const (
 	changeOverhead  = 512
 	valueOverhead   = 96
 	messageOverhead = 64
+	tableOverhead   = 64
 )
 
 // Size is about the memory c takes.
@@ -20,6 +21,28 @@ func (r Row) Size() int64 {
 		n += valueOverhead + int64(len(name)+len(v.Text))
 	}
 	return n
+}
+
+// MarkerSize is about the memory tx's record of what it cut takes: Cut, and
+// the tables of its Oversized marker with their columns.
+func (tx *Transaction) MarkerSize() int64 {
+	var n int64
+	for _, t := range tx.Cut {
+		n += t.size()
+	}
+	if o := tx.Oversized; o != nil {
+		for _, t := range o.Tables {
+			n += t.Table.size()
+			for _, c := range t.Columns {
+				n += valueOverhead + int64(len(c.Name))
+			}
+		}
+	}
+	return n
+}
+
+func (t Table) size() int64 {
+	return tableOverhead + int64(len(t.Schema)+len(t.Name))
 }
 
 // Size is about the memory m takes.

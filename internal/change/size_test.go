@@ -13,3 +13,12 @@ func TestSizeCountsEachValueWithItsName(t *testing.T) {
 		t.Fatalf("message size %d", got)
 	}
 }
+
+func TestMarkerSizeCountsEachCutTableAndEachMarkerColumn(t *testing.T) {
+	messages := Table{Schema: "public", Name: "messages"}
+	tx := Transaction{Cut: []Table{messages}, Oversized: &Oversized{Tables: []TableColumns{{Table: messages, Columns: []Column{{Name: "id"}, {Name: "body"}}}}}}
+	table := int64(tableOverhead + len("publicmessages"))
+	if got, want := tx.MarkerSize(), 2*table+2*valueOverhead+int64(len("idbody")); got != want {
+		t.Fatalf("marker size %d, want %d", got, want)
+	}
+}
