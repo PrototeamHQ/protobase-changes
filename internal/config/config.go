@@ -15,7 +15,8 @@ type App struct {
 	DatabaseURL string `json:"database_url"`
 	// Slot is the logical replication slot, created on first start.
 	Slot string `json:"slot"`
-	// Publication must exist and publish every change of all tables.
+	// Publication must exist, publish every change of its tables and list
+	// the revocations table, or be of all tables.
 	Publication string `json:"publication"`
 	// TailTransactions bounds how many committed transactions stay in memory.
 	TailTransactions int `json:"tail_transactions"`

@@ -40,6 +40,21 @@ func TestStartupRefuses(t *testing.T) {
 		t.Fatalf("insert-only publication: %v", err)
 	}
 
+	exec(t, ctx, db, fmt.Sprintf("CREATE PUBLICATION %s_listed FOR TABLE %s", name, name))
+	t.Cleanup(func() { exec(t, context.Background(), db, "DROP PUBLICATION "+name+"_listed") })
+	app.Publication = name + "_listed"
+	if err := run(app); err == nil || !strings.Contains(err.Error(), "does not publish changes.revocations") {
+		t.Fatalf("publication without the revocations: %v", err)
+	}
+	for suffix, revocations := range map[string]string{"filtered": "changes.revocations WHERE (exp > 0)", "narrow": "changes.revocations (sid)"} {
+		exec(t, ctx, db, fmt.Sprintf("CREATE PUBLICATION %s_%s FOR TABLE %s, %s", name, suffix, name, revocations))
+		t.Cleanup(func() { exec(t, context.Background(), db, "DROP PUBLICATION "+name+"_"+suffix) })
+		app.Publication = name + "_" + suffix
+		if err := run(app); err == nil || !strings.Contains(err.Error(), "with a row filter or without its sid or exp column") {
+			t.Fatalf("publication of %s: %v", revocations, err)
+		}
+	}
+
 	exec(t, ctx, db, fmt.Sprintf("SELECT pg_create_logical_replication_slot('%s', 'test_decoding')", name))
 	app.Publication = name
 	if err := run(app); err == nil || !strings.Contains(err.Error(), "is not a logical pgoutput slot") {
