@@ -42,6 +42,9 @@ const (
 	DefaultTerms            = 200000
 )
 
+// maxLagSeconds keeps a lag a day at most, well within a time.Duration.
+const maxLagSeconds = 86400
+
 // Rows is TransactionRows, or its default.
 func (l Live) Rows() int { return orDefault(l.TransactionRows, DefaultTransactionRows) }
 
@@ -76,8 +79,8 @@ func (l Live) validate() error {
 	if v := l.TransactionTests; v != nil && *v < 1 {
 		return fmt.Errorf("live.transaction_tests must be at least 1")
 	}
-	if v := l.LagSeconds; v != nil && *v < 1 {
-		return fmt.Errorf("live.lag_seconds must be at least 1")
+	if v := l.LagSeconds; v != nil && (*v < 1 || *v > maxLagSeconds) {
+		return fmt.Errorf("live.lag_seconds must be 1 to %d, a day", maxLagSeconds)
 	}
 	if v := l.Queries; v != nil && *v < 1 {
 		return fmt.Errorf("live.queries must be at least 1")

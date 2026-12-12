@@ -120,6 +120,7 @@ func TestParseRefuses(t *testing.T) {
 		"row past transaction":       withApp(`"max_row_bytes": 20000000`),
 		"live unknown":               withApp(`"live": {"rows": 5}`),
 		"live lag":                   withApp(`"live": {"lag_seconds": 0}`),
+		"live lag past a day":        withApp(`"live": {"lag_seconds": 9223372037}`),
 		"live queries":               withApp(`"live": {"queries": 0}`),
 		"live query terms":           withApp(`"live": {"query_terms": 0}`),
 		"live terms below one query": withApp(`"live": {"terms": 999}`),
