@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pglogrepl"
 
+	"github.com/PrototeamHQ/protobase-changes/internal/change"
 	"github.com/PrototeamHQ/protobase-changes/internal/event"
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
 	"github.com/PrototeamHQ/protobase-changes/internal/match"
@@ -38,13 +39,20 @@ func (w *worker) deliver(ctx context.Context) error {
 	}
 	ids := w.sortedIDs()
 	for _, entry := range entries {
-		items := w.items(entry, ids)
-		if len(items) == 0 {
-			continue
+		items, over := w.items(entry, ids)
+		for _, id := range over {
+			w.drop(id)
+			if err := w.notice(ctx, GapType, id, ""); err != nil {
+				return err
+			}
 		}
-		if err := w.send(ctx, w.event(entry, items)); err != nil {
+		if len(over) > 0 {
+			ids = w.sortedIDs()
+		}
+		if err := w.sendEntries(ctx, entry, items); err != nil {
 			return err
 		}
+		ids = w.sortedIDs()
 	}
 	return w.flush(ctx, ids)
 }
@@ -61,11 +69,21 @@ type projection struct {
 // found for all of them at once in the shared index. They come in the order
 // of ids, and leave out the registrations the entry concerns not at all. A
 // registration with a bundle gets its changes now or later, by flush.
-func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
+//
+// over are the registrations, in order, past the app's live bounds or the
+// worker's bound of an event: those the transaction has been due to for
+// longer than Live.Lag, those it changes more rows of than Live.Rows, those
+// without a bundle whose changes of it are sure to pass maxEvent, and, once
+// matching it
+// tested Live.Tests terms, those of a table the rest of it changes. They get none of the
+// transaction, and leave the index at once, so the rest of it tests them no
+// more.
+func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []string) {
+	now, lag := w.now(), w.feed.App.Live.Lag()
 	due := 0
 	for _, id := range ids {
 		r := w.regs[id]
-		r.due, r.pending = false, nil
+		r.due, r.pending, r.pendingBytes = false, nil, 0
 		if entry.Commit() <= r.lsn {
 			continue
 		}
@@ -73,21 +91,42 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 		if r.seen != nil && r.seen.Saw(entry.Tx.Xid) {
 			continue
 		}
+		if now.Sub(dueSince(entry, r)) > lag {
+			w.overBound(r)
+			over = append(over, id)
+			continue
+		}
 		r.due = true
 		due++
 	}
 	if due == 0 {
-		return nil
+		return nil, over
 	}
+	// The service holds only the keys of the changes of a table it cut, or
+	// none of them: its live queries read again, all found in one pass.
+	if len(entry.Tx.Cut) > 0 {
+		over = append(over, w.dueOn(entry.Tx.Cut, ids)...)
+	}
+	rows, budget := w.feed.App.Live.Rows(), uint64(w.feed.App.Live.Tests())
+	tested := w.index.Tests()
 
-	projected := map[projection]event.Change{}
+	projected := map[projection]sizedChange{}
 	// The name of the changed row by each set of key columns, which bundles
 	// that name rows alike share.
 	names := map[string]string{}
 	for i := range entry.Tx.Changes {
+		if w.index.Tests()-tested > budget {
+			over = append(over, w.dueOn(tablesOf(entry.Tx.Changes[i:]), ids)...)
+			break
+		}
 		c := &entry.Tx.Changes[i]
 		resource, ok := event.Resource(c.Table)
 		if !ok {
+			continue
+		}
+		// A row cut to its key meets no condition the service can test, and
+		// the live queries of its table are out already.
+		if c.TooLarge {
 			continue
 		}
 		w.hits = w.index.Match(resource, c, w.hits[:0])
@@ -104,6 +143,11 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 			if !r.due {
 				continue
 			}
+			if len(r.pending) == rows {
+				w.overBound(r)
+				over = append(over, r.id)
+				continue
+			}
 			tags := make([]match.Tag, len(hits))
 			for j, hit := range hits {
 				tags[j] = hit.Tag
@@ -112,11 +156,19 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 			key := projection{fields: r.fieldSet, wasIn: wasIn, isIn: isIn}
 			shown, ok := projected[key]
 			if !ok {
-				shown = event.Project(c, resource, tags, r.fields)
+				shown.change = event.Project(c, resource, tags, r.fields)
+				shown.size = shown.change.MinSize()
 				projected[key] = shown
 			}
-			shown.Subscriptions = tags
-			rc := rowChange{change: shown}
+			// Changes sure to make an entry past an event's bound go no further.
+			// A bundle's may merge into fewer, so the entry it sends decides.
+			if r.pendingBytes += shown.size; r.bundle == nil && r.pendingBytes > w.maxEvent {
+				w.overBound(r)
+				over = append(over, r.id)
+				continue
+			}
+			shown.change.Subscriptions = tags
+			rc := rowChange{change: shown.change}
 			if r.bundle != nil {
 				columns := r.bundle.columns(resource)
 				name, ok := names[columns]
@@ -130,8 +182,6 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 		}
 	}
 
-	now := w.now()
-	var items []Entry
 	for _, id := range ids {
 		r := w.regs[id]
 		if len(r.pending) == 0 {
@@ -151,7 +201,60 @@ func (w *worker) items(entry *feed.Entry, ids []string) []Entry {
 			items = append(items, Entry{ID: id, Cursor: entry.Cursor, Changes: out})
 		}
 	}
-	return items
+	slices.Sort(over)
+	return items, over
+}
+
+// dueSince is when entry became due to r: when the feed took it in, or
+// when r was placed, if later.
+func dueSince(entry *feed.Entry, r *registration) time.Time {
+	if r.placedAt.After(entry.At) {
+		return r.placedAt
+	}
+	return entry.At
+}
+
+// sizedChange is a projected change, with the lower bound of its size.
+type sizedChange struct {
+	change event.Change
+	size   int
+}
+
+// overBound takes the due registration r out of the transaction being
+// matched and out of the index.
+func (w *worker) overBound(r *registration) {
+	r.due, r.pending, r.pendingBytes = false, nil, 0
+	w.index.Remove(r.id)
+}
+
+// tablesOf lists the tables changes change.
+func tablesOf(changes []change.Change) []change.Table {
+	tables := make([]change.Table, len(changes))
+	for i := range changes {
+		tables[i] = changes[i].Table
+	}
+	return tables
+}
+
+// dueOn takes the due registrations of ids with a subscription to one of
+// tables out of the transaction being matched, as overBound does, and
+// returns them.
+func (w *worker) dueOn(tables []change.Table, ids []string) []string {
+	resources := map[string]bool{}
+	for _, t := range tables {
+		if resource, ok := event.Resource(t); ok {
+			resources[resource] = true
+		}
+	}
+	var out []string
+	for _, id := range ids {
+		r := w.regs[id]
+		if r.due && slices.ContainsFunc(r.subs, func(s match.Subscription) bool { return resources[s.Resource] }) {
+			w.overBound(r)
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // flush sends, as one event, what the bundles of the registrations ids held
@@ -176,10 +279,7 @@ func (w *worker) flush(ctx context.Context, ids []string) error {
 			last = entry
 		}
 	}
-	if len(items) == 0 {
-		return nil
-	}
-	return w.send(ctx, w.event(last, items))
+	return w.sendEntries(ctx, last, items)
 }
 
 // nextFlush is when the earliest bundle's held changes go; ok is false when
@@ -196,12 +296,12 @@ func (w *worker) nextFlush() (next time.Time, ok bool) {
 	return next, ok
 }
 
-// event is the event of entry's transaction with items.
-func (w *worker) event(entry *feed.Entry, items []Entry) Event {
-	return Event{
+// envelope is the attributes of the event of entry's transaction.
+func (w *worker) envelope(entry *feed.Entry) Envelope {
+	return Envelope{
 		SpecVersion: "1.0", ID: entry.ID, Source: w.feed.App.Issuer, Type: event.TransactionType,
 		Time: entry.Tx.CommitTime.UTC().Format(time.RFC3339Nano), DataContentType: "application/json",
-		App: w.app, Data: Data{Registrations: items},
+		App: w.app,
 	}
 }
 

@@ -40,3 +40,22 @@ func BenchmarkIntegerLookup(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkSharedManyIndexedColumns matches one insert of a row of two
+// columns against 10,000 subscriptions, each looked up by a column of its
+// own that the row lacks.
+func BenchmarkSharedManyIndexedColumns(b *testing.B) {
+	wheres := make([]string, 10000)
+	for i := range wheres {
+		wheres[i] = fmt.Sprintf(`{"eq": ["absent_%d", 1]}`, i)
+	}
+	shared := NewShared()
+	shared.Add("a", subs(b, wheres...))
+	insert := &change.Change{Operation: change.Insert, NewRow: row("id", "1", "channel_id", "3")}
+	var hits []Owned
+	for b.Loop() {
+		if hits = shared.Match("messages", insert, hits[:0]); len(hits) != 0 {
+			b.Fatal("matched")
+		}
+	}
+}

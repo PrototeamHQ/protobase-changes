@@ -68,9 +68,8 @@ type Notice struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// Event is one CloudEvent: a transaction's changes, with an entry for each
-// registration they concern.
-type Event struct {
+// Envelope is the attributes of a CloudEvent of a transaction.
+type Envelope struct {
 	SpecVersion     string `json:"specversion"`
 	ID              string `json:"id"`
 	Source          string `json:"source"`
@@ -78,13 +77,30 @@ type Event struct {
 	Time            string `json:"time"`
 	DataContentType string `json:"datacontenttype"`
 	// App is the extension attribute naming the app.
-	App  string `json:"app"`
-	Data Data   `json:"data"`
+	App string `json:"app"`
+}
+
+// Event is one CloudEvent: a transaction's changes, with an entry for each
+// registration they concern.
+type Event struct {
+	Envelope
+	Data Data `json:"data"`
 }
 
 // Data is a transaction event's body.
 type Data struct {
 	Registrations []Entry `json:"registrations"`
+}
+
+// encodedEvent is an Event as the service sends it, its entries encoded
+// already, so their size is known before they go.
+type encodedEvent struct {
+	Envelope
+	Data encodedData `json:"data"`
+}
+
+type encodedData struct {
+	Registrations []json.RawMessage `json:"registrations"`
 }
 
 // Entry is what one registration gets of a transaction: its changes, each

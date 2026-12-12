@@ -40,7 +40,7 @@ func v(s string) change.Value { return change.Value{Kind: change.Text, Text: s} 
 
 func feed(t *testing.T, msgs ...pglogrepl.Message) []*change.Transaction {
 	t.Helper()
-	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)), unlimited)
 	var txs []*change.Transaction
 	for _, m := range msgs {
 		tx, err := d.Decode(m)
@@ -142,7 +142,7 @@ func TestIgnoresNonTransactionalMessages(t *testing.T) {
 }
 
 func TestRefusesChangesOutsideATransaction(t *testing.T) {
-	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)), unlimited)
 	if _, err := d.Decode(relation('d')); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestRefusesChangesOutsideATransaction(t *testing.T) {
 }
 
 func TestRefusesUnknownRelations(t *testing.T) {
-	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)), unlimited)
 	if _, err := d.Decode(begin()); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestRefusesUnknownRelations(t *testing.T) {
 }
 
 func TestOpenFromBeginToCommit(t *testing.T) {
-	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d := New(slog.New(slog.NewTextHandler(io.Discard, nil)), unlimited)
 	steps := []struct {
 		msg  pglogrepl.Message
 		open bool
@@ -182,3 +182,6 @@ func TestOpenFromBeginToCommit(t *testing.T) {
 		}
 	}
 }
+
+// unlimited holds every row and transaction whole.
+var unlimited = Limits{Row: 1 << 62, Transaction: 1 << 62}

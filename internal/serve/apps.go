@@ -11,6 +11,7 @@ import (
 
 	"github.com/PrototeamHQ/protobase-changes/internal/destination"
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
+	"github.com/PrototeamHQ/protobase-changes/internal/relay"
 )
 
 var (
@@ -28,12 +29,14 @@ type app struct {
 	hub *destination.Hub
 	// connections holds the app's open consumers; nil without a connections quota.
 	connections *semaphore.Weighted
-	ctx         context.Context
-	end         context.CancelCauseFunc
+	// live counts the live queries of the app over every relay connection.
+	live *relay.Quota
+	ctx  context.Context
+	end  context.CancelCauseFunc
 }
 
 func newApp(f *feed.Feed, hub *destination.Hub) *app {
-	a := &app{feed: f, hub: hub}
+	a := &app{feed: f, hub: hub, live: relay.NewQuota(f.App.Live)}
 	if quota := f.App.Quotas.Connections; quota != nil {
 		a.connections = semaphore.NewWeighted(int64(*quota))
 	}

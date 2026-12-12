@@ -85,6 +85,14 @@ func (s *shape) values(name string, cols []change.Column, row change.Row) struct
 	return vals
 }
 
+// operation is what the operation field holds of c.
+func operation(c *change.Change) string {
+	if c.TooLarge {
+		return tooLarge
+	}
+	return string(c.Operation)
+}
+
 // record builds the rows as one Arrow record of the table's schema.
 func record(schema *iceberg.Schema, rows []archivedRow) (arrow.RecordBatch, error) {
 	as, err := table.SchemaToArrowSchema(schema, nil, true, false)
@@ -101,7 +109,7 @@ func record(schema *iceberg.Schema, rows []archivedRow) (arrow.RecordBatch, erro
 		at(fieldXid).(*array.Int64Builder).Append(int64(tx.Xid))
 		at(fieldCommitTime).(*array.TimestampBuilder).Append(arrow.Timestamp(tx.CommitTime.UnixMicro()))
 		at(fieldSeq).(*array.Int32Builder).Append(int32(r.ev.seq))
-		at(fieldOperation).(*array.StringBuilder).Append(string(r.ev.change.Operation))
+		at(fieldOperation).(*array.StringBuilder).Append(operation(r.ev.change))
 		actor := at(fieldActor).(*array.StringBuilder)
 		if r.ev.actor == nil {
 			actor.AppendNull()

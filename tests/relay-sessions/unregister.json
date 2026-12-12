@@ -9,10 +9,21 @@
         ],
         "id": "r1",
         "sid": "s-r1",
-        "snapshot": "840:840:",
+        "snapshot": "1543:1543:",
         "subs": [
           {
-            "resource": "pcs_test_040854_158891868"
+            "resource": "pcs_test_232543_704151814",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
           }
         ],
         "type": "register"
@@ -27,10 +38,21 @@
         ],
         "id": "r2",
         "sid": "s-r2",
-        "snapshot": "840:840:",
+        "snapshot": "1543:1543:",
         "subs": [
           {
-            "resource": "pcs_test_040854_158891868"
+            "resource": "pcs_test_232543_704151814",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
           }
         ],
         "type": "register"
@@ -40,20 +62,20 @@
       "from": "service",
       "message": {
         "specversion": "1.0",
-        "id": "QvsfdIOBgpqbRL76D7ze8w",
+        "id": "oJK679jzjv-akuH9pYrojg",
         "source": "https://shop.example",
         "type": "protobase.changes.transaction",
-        "time": "2026-11-27T04:08:54.279805Z",
+        "time": "2026-12-11T23:25:43.869336Z",
         "datacontenttype": "application/json",
         "app": "shop",
         "data": {
           "registrations": [
             {
               "id": "r1",
-              "cursor": "pBkiAqB-70AVedKU4T0k5Ct6SWN_eiVMZXt83wwVNgQJ50HZarWAmeFrwcGbq5_sOQ",
+              "cursor": "9pYlhF3XJqng1nv5A-PTwLFRMijQSggWATtJAJSpnknVEmUyJBdxvf5WXZk6PDLUuQ",
               "changes": [
                 {
-                  "resource": "pcs_test_040854_158891868",
+                  "resource": "pcs_test_232543_704151814",
                   "operation": "insert",
                   "key": {
                     "id": "1"
@@ -72,10 +94,10 @@
             },
             {
               "id": "r2",
-              "cursor": "pBkiAqB-70AVedKU4T0k5Ct6SWN_eiVMZXt83wwVNgQJ50HZarWAmeFrwcGbq5_sOQ",
+              "cursor": "9pYlhF3XJqng1nv5A-PTwLFRMijQSggWATtJAJSpnknVEmUyJBdxvf5WXZk6PDLUuQ",
               "changes": [
                 {
-                  "resource": "pcs_test_040854_158891868",
+                  "resource": "pcs_test_232543_704151814",
                   "operation": "insert",
                   "key": {
                     "id": "1"
@@ -113,10 +135,21 @@
         ],
         "id": "r2",
         "sid": "s-r2",
-        "snapshot": "841:841:",
+        "snapshot": "1544:1544:",
         "subs": [
           {
-            "resource": "pcs_test_040854_158891868"
+            "resource": "pcs_test_232543_704151814",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
           }
         ],
         "type": "register"
@@ -135,20 +168,20 @@
       "from": "service",
       "message": {
         "specversion": "1.0",
-        "id": "YuvfUrcas0ACgCTTX8f4ZQ",
+        "id": "z2HPnMuUuaXVn-7yHOnNkA",
         "source": "https://shop.example",
         "type": "protobase.changes.transaction",
-        "time": "2026-11-27T04:08:54.284388Z",
+        "time": "2026-12-11T23:25:43.875485Z",
         "datacontenttype": "application/json",
         "app": "shop",
         "data": {
           "registrations": [
             {
               "id": "r2",
-              "cursor": "lmF9JV3aG0LAwrTWe6dKJBsvTZgDg2bLjW8UIXy1StbpepPABaA0Lt84AfROukPc4Q",
+              "cursor": "90yiQkFZt015pgwXv_VFotoHkWfzeOpt1j2qxJBWjoVF-GkrgbGNdNzSZ2gEwWit1Q",
               "changes": [
                 {
-                  "resource": "pcs_test_040854_158891868",
+                  "resource": "pcs_test_232543_704151814",
                   "operation": "insert",
                   "key": {
                     "id": "2"

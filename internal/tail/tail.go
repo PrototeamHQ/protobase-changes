@@ -7,47 +7,65 @@ import (
 	"github.com/jackc/pglogrepl"
 )
 
-// Item is what a tail keeps: anything that committed at a WAL position.
+// Item is what a tail keeps: anything that committed at a WAL position, and
+// takes about Size bytes of memory.
 type Item interface {
 	Commit() pglogrepl.LSN
+	Size() int64
 }
 
-// Tail is a ring of the last items, bounded by a fixed count, appended in
-// commit order. It is safe for concurrent use.
+// Tail is a ring of the last items, appended in commit order, bounded by a
+// count and by the bytes they take: it always keeps the newest one. It is
+// safe for concurrent use.
 type Tail[T Item] struct {
 	mu   sync.Mutex
 	ring []T
-	next int
-	full bool
+	// head is the oldest item's place in ring, and count how many it holds.
+	head, count int
+	// bytes is what the items take, and maxBytes the most they may.
+	bytes, maxBytes int64
 	// floor is the position from which the tail holds every item.
 	floor   pglogrepl.LSN
 	changed chan struct{}
 }
 
-func New[T Item](size int) *Tail[T] {
+func New[T Item](size int, maxBytes int64) *Tail[T] {
 	if size < 1 {
 		panic("tail size must be at least 1")
 	}
-	return &Tail[T]{ring: make([]T, size), changed: make(chan struct{})}
+	return &Tail[T]{ring: make([]T, size), maxBytes: maxBytes, changed: make(chan struct{})}
 }
 
-// Append adds an item, dropping the oldest when full, and wakes every waiter
-// on Changed. It returns the item it dropped, if any.
-func (t *Tail[T]) Append(item T) (dropped T, ok bool) {
+// Append adds an item, dropping the oldest ones while the tail holds more
+// items or bytes than it may, and wakes every waiter on Changed. It returns
+// the items it dropped, oldest first.
+func (t *Tail[T]) Append(item T) (dropped []T) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.full {
-		dropped, ok = t.ring[t.next], true
-		t.floor = max(t.floor, dropped.Commit())
+	if t.count == len(t.ring) {
+		dropped = append(dropped, t.dropOldest())
 	}
-	t.ring[t.next] = item
-	t.next = (t.next + 1) % len(t.ring)
-	if t.next == 0 {
-		t.full = true
+	t.ring[(t.head+t.count)%len(t.ring)] = item
+	t.count++
+	t.bytes += item.Size()
+	for t.bytes > t.maxBytes && t.count > 1 {
+		dropped = append(dropped, t.dropOldest())
 	}
 	close(t.changed)
 	t.changed = make(chan struct{})
-	return dropped, ok
+	return dropped
+}
+
+// dropOldest drops the oldest item and raises the floor to it. Called with mu held.
+func (t *Tail[T]) dropOldest() T {
+	var zero T
+	oldest := t.ring[t.head]
+	t.ring[t.head] = zero
+	t.head = (t.head + 1) % len(t.ring)
+	t.count--
+	t.bytes -= oldest.Size()
+	t.floor = max(t.floor, oldest.Commit())
+	return oldest
 }
 
 // Raise moves the floor up to lsn: the tail holds nothing committed at or
@@ -64,7 +82,7 @@ func (t *Tail[T]) Reset(lsn pglogrepl.LSN) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	clear(t.ring)
-	t.next, t.full = 0, false
+	t.head, t.count, t.bytes = 0, 0, 0
 	t.floor = max(t.floor, lsn)
 	close(t.changed)
 	t.changed = make(chan struct{})
@@ -115,15 +133,16 @@ func (t *Tail[T]) Since(lsn pglogrepl.LSN) (items []T, ok bool) {
 func (t *Tail[T]) Newest() (item T, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.full && t.next == 0 {
+	if t.count == 0 {
 		return item, false
 	}
-	return t.ring[(t.next-1+len(t.ring))%len(t.ring)], true
+	return t.ring[(t.head+t.count-1)%len(t.ring)], true
 }
 
 func (t *Tail[T]) ordered() []T {
-	if !t.full {
-		return append([]T(nil), t.ring[:t.next]...)
+	out := make([]T, t.count)
+	for i := range out {
+		out[i] = t.ring[(t.head+i)%len(t.ring)]
 	}
-	return append(append([]T(nil), t.ring[t.next:]...), t.ring[:t.next]...)
+	return out
 }

@@ -15,11 +15,20 @@ import (
 // such as protobase_actor and protobase_schema.
 const MessagePrefix = "protobase_"
 
+// SchemaPrefix is the prefix of the messages that announce a schema change,
+// such as a column rename the archive follows.
+const SchemaPrefix = "protobase_schema"
+
 // Decoder follows one pgoutput stream. It is not safe for concurrent use.
 type Decoder struct {
 	log       *slog.Logger
+	limits    Limits
 	relations map[uint32]relationDef
 	open      *change.Transaction
+	// cutAway is about the memory the open transaction's changes cut to
+	// their keys gave up, which its marker counts if it overflows.
+	cutAway  int64
+	warnings *limiter
 }
 
 // relationDef is a table definition with the columns every change under it shares.
@@ -28,8 +37,8 @@ type relationDef struct {
 	columns []change.Column
 }
 
-func New(log *slog.Logger) *Decoder {
-	return &Decoder{log: log, relations: map[uint32]relationDef{}}
+func New(log *slog.Logger, limits Limits) *Decoder {
+	return &Decoder{log: log, limits: limits, relations: map[uint32]relationDef{}, warnings: newLimiter(warnEvery)}
 }
 
 // Open reports whether a transaction has begun and not yet committed.
@@ -47,6 +56,7 @@ func (d *Decoder) Decode(msg pglogrepl.Message) (*change.Transaction, error) {
 			return nil, fmt.Errorf("begin of transaction %d inside transaction %d", m.Xid, d.open.Xid)
 		}
 		d.open = &change.Transaction{Xid: m.Xid, CommitLSN: m.FinalLSN, CommitTime: m.CommitTime}
+		d.cutAway = 0
 		return nil, nil
 	case *pglogrepl.CommitMessage:
 		return d.commit(m)
@@ -77,6 +87,11 @@ func (d *Decoder) commit(m *pglogrepl.CommitMessage) (*change.Transaction, error
 	tx.CommitLSN = m.CommitLSN
 	tx.EndLSN = m.TransactionEndLSN
 	tx.CommitTime = m.CommitTime
+	if tx.Oversized != nil {
+		d.warnOversized(tx)
+	}
+	tx.Cut = cutTables(tx)
+	tx.Size += tx.MarkerSize()
 	return tx, nil
 }
 
@@ -94,7 +109,7 @@ func (d *Decoder) message(m *pglogrepl.LogicalDecodingMessage) error {
 		return err
 	}
 	content := append([]byte(nil), m.Content...)
-	tx.Messages = append(tx.Messages, change.Message{Prefix: m.Prefix, Content: content, Position: len(tx.Changes)})
+	d.addMessage(tx, change.Message{Prefix: m.Prefix, Content: content, Position: len(tx.Changes)})
 	return nil
 }
 
@@ -104,7 +119,7 @@ func (d *Decoder) insert(m *pglogrepl.InsertMessage) error {
 		return err
 	}
 	newRow := row(rel.RelationMessage, m.Tuple, false)
-	tx.Changes = append(tx.Changes, change.Change{
+	d.add(tx, change.Change{
 		Table: table(rel.RelationMessage), Operation: change.Insert, Columns: rel.columns, Key: key(rel.RelationMessage, newRow), NewRow: newRow,
 	})
 	return nil
@@ -121,7 +136,7 @@ func (d *Decoder) update(m *pglogrepl.UpdateMessage) error {
 	if c.OldRowKind != change.NoOldRow {
 		c.Key = key(rel.RelationMessage, c.OldRow)
 	}
-	tx.Changes = append(tx.Changes, c)
+	d.add(tx, c)
 	return nil
 }
 
@@ -133,7 +148,7 @@ func (d *Decoder) delete(m *pglogrepl.DeleteMessage) error {
 	c := change.Change{Table: table(rel.RelationMessage), Operation: change.Delete, Columns: rel.columns}
 	c.OldRowKind, c.OldRow = oldRow(rel.RelationMessage, m.OldTupleType, m.OldTuple)
 	c.Key = key(rel.RelationMessage, c.OldRow)
-	tx.Changes = append(tx.Changes, c)
+	d.add(tx, c)
 	return nil
 }
 
@@ -147,7 +162,7 @@ func (d *Decoder) truncate(m *pglogrepl.TruncateMessage) error {
 		if !ok {
 			return fmt.Errorf("truncate of unknown relation %d", id)
 		}
-		tx.Changes = append(tx.Changes, change.Change{
+		d.add(tx, change.Change{
 			Table:           table(rel.RelationMessage),
 			Operation:       change.Truncate,
 			Columns:         rel.columns,

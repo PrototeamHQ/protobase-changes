@@ -23,7 +23,11 @@ func dial(t *testing.T, feeds map[string]*feed.Feed) *websocket.Conn {
 			return
 		}
 		defer c.CloseNow()
-		Serve(r.Context(), c, feeds, time.Now)
+		apps := map[string]App{}
+		for name, f := range feeds {
+			apps[name] = App{Feed: f, Quota: NewQuota(f.App.Live)}
+		}
+		Serve(r.Context(), c, apps, time.Now)
 	}))
 	t.Cleanup(srv.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

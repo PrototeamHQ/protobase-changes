@@ -140,9 +140,12 @@ func snapshot(t *testing.T, ctx context.Context, db *pgx.Conn) string {
 	return s
 }
 
+// registerMsg is a register of the live query of the rows of table the
+// tests write, which a page lists by id.
 func registerMsg(id, table string, more map[string]any) map[string]any {
+	where := map[string]any{"in": []any{"id", []int{0, 1, 2, 3}}}
 	m := map[string]any{"type": "register", "app": "shop", "id": id, "sid": "s-" + id,
-		"subs": []map[string]any{{"resource": table}}, "fields": []string{"body"}}
+		"subs": []map[string]any{{"resource": table, "where": where}}, "fields": []string{"body"}}
 	for k, v := range more {
 		m[k] = v
 	}

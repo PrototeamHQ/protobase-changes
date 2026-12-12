@@ -17,7 +17,8 @@ import (
 
 var (
 	// ErrGone means the feed no longer holds every change after the position,
-	// or the position is of another epoch: the consumer resyncs from a snapshot.
+	// the position is of another epoch, or a change after it was too large to
+	// hold: the consumer resyncs from a snapshot.
 	ErrGone = errors.New("the changes after this position are no longer held")
 	// ErrRevoked means the app revoked the token's session.
 	ErrRevoked = errors.New("the session was revoked")
@@ -62,8 +63,14 @@ func Open(f *feed.Feed, tok token.Token, sealed string, now func() time.Time) (*
 	if err := s.check(); err != nil {
 		return nil, err
 	}
-	if _, ok := f.Since(s.lsn); !ok {
+	entries, ok := f.Since(s.lsn)
+	if !ok {
 		return nil, ErrGone
+	}
+	for _, entry := range entries {
+		if event.Cut(entry.Tx, tok.Subscriptions) {
+			return nil, ErrGone
+		}
 	}
 	return s, nil
 }
@@ -91,6 +98,9 @@ func (s *Stream) Next(ctx context.Context, wait time.Duration, limit int) ([]eve
 		}
 		var out []event.Event
 		for _, entry := range entries {
+			if event.Cut(entry.Tx, s.tok.Subscriptions) {
+				return nil, ErrGone
+			}
 			s.lsn, s.cursor = entry.Commit(), entry.Cursor
 			if e, ok := event.Transaction(s.feed.App.Issuer, entry, s.tok); ok {
 				out = append(out, e)

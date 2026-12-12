@@ -1,14 +1,17 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pglogrepl"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/change"
+	"github.com/PrototeamHQ/protobase-changes/internal/config"
 	"github.com/PrototeamHQ/protobase-changes/internal/feed"
 	"github.com/PrototeamHQ/protobase-changes/internal/token"
 )
@@ -21,13 +24,16 @@ const (
 	benchOnline  = 1000
 )
 
+// benchNow is the bench worker's clock, which every transaction came in at.
+var benchNow = time.Unix(1000, 0)
+
 func benchText(s string) change.Value { return change.Value{Kind: change.Text, Text: s} }
 
 // benchWorker is a worker with the online pages' registrations placed, and
 // their ids.
 func benchWorker(b *testing.B, subsOf func(page int) []string) (*worker, []string) {
 	b.Helper()
-	w := newWorker("shop", &feed.Feed{}, nil, func() time.Time { return time.Unix(1000, 0) })
+	w := newWorker("shop", &feed.Feed{}, NewQuota(config.Live{}), nil, func() time.Time { return benchNow })
 	for page := range benchOnline {
 		for _, sub := range subsOf(page) {
 			var s token.Sub
@@ -67,12 +73,12 @@ func BenchmarkFlip(b *testing.B) {
 		tx.Changes = append(tx.Changes, change.Change{Table: change.Table{Schema: "public", Name: "unreads"}, Operation: change.Update,
 			Key: row("f"), OldRowKind: change.OldFull, OldRow: row("f"), NewRow: row("t")})
 	}
-	entry := &feed.Entry{Tx: tx, Cursor: "c", ID: "i"}
+	entry := &feed.Entry{Tx: tx, Cursor: "c", ID: "i", At: benchNow}
 	for b.Loop() {
 		for _, r := range w.regs {
 			r.lsn = 0
 		}
-		if items := w.items(entry, ids); len(items) != benchOnline {
+		if items, _ := w.items(entry, ids); len(items) != benchOnline {
 			b.Fatalf("%d items", len(items))
 		}
 	}
@@ -89,7 +95,7 @@ func BenchmarkChannelMessage(b *testing.B) {
 			Changes: []change.Change{{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
 				NewRow: change.Row{"id": benchText(fmt.Sprint(message)), "organization_id": benchText("1"),
 					"channel_id": benchText("3"), "body": benchText("hi")}}}}
-		if items := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids); len(items) != benchOnline/10 {
+		if items, _ := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i", At: benchNow}, ids); len(items) != benchOnline/10 {
 			b.Fatalf("%d items", len(items))
 		}
 	}
@@ -119,13 +125,83 @@ func BenchmarkChannelMessageWithBundledSidebars(b *testing.B) {
 					OldRowKind: change.OldFull, OldRow: head, NewRow: head},
 			}}
 		now = now.Add(100 * time.Millisecond)
-		if items := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i"}, ids); len(items) < benchOnline/10 {
+		if items, _ := w.items(&feed.Entry{Tx: tx, Cursor: "c", ID: "i", At: now}, ids); len(items) < benchOnline/10 {
 			b.Fatalf("%d items", len(items))
 		}
 		for _, id := range ids {
 			if r := w.regs[id]; r.bundle != nil {
 				r.bundle.flush(now)
 			}
+		}
+	}
+}
+
+// BenchmarkWideTransaction matches one transaction that inserts 10,000
+// messages of the workspace against 1,000 pages whose conditions only the
+// workspace can look up, and none of which the rows meet. Without bounds
+// each row tests every page; under the default bounds, matching stops once
+// it tested a million terms and those pages read again.
+func BenchmarkWideTransaction(b *testing.B) {
+	tx := &change.Transaction{Xid: 50, CommitLSN: 500, EndLSN: 508}
+	for i := range benchMembers {
+		tx.Changes = append(tx.Changes, change.Change{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
+			NewRow: change.Row{"id": benchText(fmt.Sprint(i)), "organization_id": benchText("1"), "author": benchText("u0")}})
+	}
+	entry := &feed.Entry{Tx: tx, Cursor: "c", ID: "i", At: benchNow}
+	for _, bounded := range []bool{false, true} {
+		b.Run(fmt.Sprintf("bounded=%v", bounded), func(b *testing.B) {
+			w, ids := benchWorker(b, func(page int) []string {
+				return []string{fmt.Sprintf(`{"resource":"messages","where":{"and":[{"eq":["organization_id",1]},{"neq":["author","u%d"]},{"gt":["id",%d]}]}}`, page, 1<<30)}
+			})
+			if !bounded {
+				w.feed.App.Live.TransactionTests = intPtr(1 << 40)
+			}
+			for b.Loop() {
+				b.StopTimer()
+				for _, id := range ids {
+					w.regs[id].lsn = 0
+					w.index.Remove(id)
+					w.index.Add(id, w.regs[id].subs)
+				}
+				b.StartTimer()
+				w.items(entry, ids)
+			}
+		})
+	}
+}
+
+// BenchmarkLargeRows matches and sends one transaction of 20 rows of 1 MB
+// to 50 pages that read every row: their entries pass the 16 MiB of an
+// event, so each page ends with gap.
+func BenchmarkLargeRows(b *testing.B) {
+	tx := &change.Transaction{Xid: 50, CommitLSN: 500, EndLSN: 508}
+	for i := range 20 {
+		id := benchText(fmt.Sprint(i))
+		tx.Changes = append(tx.Changes, change.Change{Table: change.Table{Schema: "public", Name: "blobs"}, Operation: change.Insert,
+			Key: change.Row{"id": id}, NewRow: change.Row{"id": id, "tenant": benchText("1"), "data": benchText(strings.Repeat("x", 1<<20))}})
+	}
+	entry := &feed.Entry{Tx: tx, Cursor: "c", ID: "i", At: benchNow}
+	sub := token.Sub{Resource: "blobs", Where: json.RawMessage(`{"eq":["tenant",1]}`)}
+	subs, err := token.Compiled([]token.Sub{sub})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		w := newWorker("shop", &feed.Feed{}, NewQuota(config.Live{}), func(context.Context, any) error { return nil }, func() time.Time { return benchNow })
+		for page := range 50 {
+			r := &registration{id: fmt.Sprint("b", page), subs: subs, fields: []string{"data"}}
+			w.regs[r.id] = r
+			w.index.Add(r.id, r.subs)
+		}
+		items, over := w.items(entry, w.sortedIDs())
+		for _, id := range over {
+			w.drop(id)
+		}
+		if err := w.sendEntries(context.Background(), entry, items); err != nil {
+			b.Fatal(err)
+		}
+		if len(w.regs) != 0 {
+			b.Fatalf("%d pages still registered", len(w.regs))
 		}
 	}
 }

@@ -43,13 +43,20 @@ func newFeed(t *testing.T, size int) *feed.Feed {
 	return f
 }
 
+// room is the column every test row of messages has, which the test live
+// queries require, as a live query requires its tenant.
+var room = change.Value{Kind: change.Text, Text: "r1"}
+
+// inRoom is where a test live query of messages requires its room.
+var inRoom = map[string]any{"eq": []any{"room", "r1"}}
+
 // insert appends transaction xid at lsn, of one insert into messages.
 func insert(f *feed.Feed, xid uint32, lsn pglogrepl.LSN, more ...change.Change) {
 	id := strconv.Itoa(int(xid))
 	f.Append(&change.Transaction{Xid: xid, CommitLSN: lsn, EndLSN: lsn + 8, Changes: append([]change.Change{
 		{Table: change.Table{Schema: "public", Name: "messages"}, Operation: change.Insert,
 			Key:    change.Row{"id": {Kind: change.Text, Text: id}},
-			NewRow: change.Row{"id": {Kind: change.Text, Text: id}, "body": {Kind: change.Text, Text: "b" + id}}},
+			NewRow: change.Row{"id": {Kind: change.Text, Text: id}, "body": {Kind: change.Text, Text: "b" + id}, "room": room}},
 	}, more...)})
 }
 
@@ -73,7 +80,10 @@ type fakeRelay struct {
 
 func newRelay(t *testing.T, f *feed.Feed) *fakeRelay {
 	r := &fakeRelay{t: t}
-	r.w = newWorker("shop", f, func(_ context.Context, msg any) error {
+	r.w = newWorker("shop", f, NewQuota(f.App.Live), func(_ context.Context, msg any) error {
+		if e, ok := msg.(encodedEvent); ok {
+			msg = decodeEvent(t, e)
+		}
 		r.sent = append(r.sent, msg)
 		return nil
 	}, time.Now)
@@ -91,8 +101,8 @@ func (r *fakeRelay) post(msg map[string]any) {
 	if err != nil {
 		r.t.Fatalf("%s: %v", data, err)
 	}
-	if err := r.w.post(context.Background(), m); err != nil {
-		r.t.Fatal(err)
+	if !r.w.post(m, len(data)) {
+		r.t.Fatalf("%s was not queued", data)
 	}
 }
 
@@ -128,9 +138,23 @@ func summary(sent []any) []string {
 
 func register(id string, more map[string]any) map[string]any {
 	m := map[string]any{"type": "register", "app": "shop", "id": id, "sid": "s9",
-		"subs": []map[string]any{{"resource": "messages"}}}
+		"subs": []map[string]any{{"resource": "messages", "where": inRoom}}}
 	for k, v := range more {
 		m[k] = v
 	}
 	return m
+}
+
+// decodeEvent is e as the relay reads it.
+func decodeEvent(t *testing.T, e encodedEvent) Event {
+	t.Helper()
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Event
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

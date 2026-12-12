@@ -26,6 +26,10 @@ func (s *segment) add(tx *change.Transaction, now time.Time) {
 	for _, c := range tx.Changes {
 		s.bytes += changeOverhead + rowBytes(c.Key) + rowBytes(c.OldRow) + rowBytes(c.NewRow)
 	}
+	// An oversized transaction leaves one row of each table it changed.
+	if o := tx.Oversized; o != nil {
+		s.bytes += int64(len(o.Tables)) * changeOverhead
+	}
 }
 
 func rowBytes(r change.Row) int64 {
@@ -82,6 +86,15 @@ func (s *segment) tables() (map[change.Table][]event, error) {
 			if seq < len(tx.Changes) {
 				c := &tx.Changes[seq]
 				byTable[c.Table] = append(byTable[c.Table], event{tx: tx, seq: seq, step: next + seq, change: c, actor: actor})
+			}
+		}
+		// An oversized transaction leaves one row of each table it changed,
+		// after its kept changes, as the hole where its changes would be.
+		if o := tx.Oversized; o != nil {
+			for j, t := range o.Tables {
+				seq := len(tx.Changes) + j
+				c := &change.Change{Table: t.Table, Columns: t.Columns, TooLarge: true}
+				byTable[t.Table] = append(byTable[t.Table], event{tx: tx, seq: seq, step: len(tx.Messages) + seq, change: c})
 			}
 		}
 	}

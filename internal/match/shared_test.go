@@ -143,6 +143,37 @@ func TestSharedLooksUpByTheLeastSharedEquality(t *testing.T) {
 	}
 }
 
+// TestSharedLooksUpNoMoreColumnsThanTheRowHas holds subscriptions looked up
+// by 10,000 columns the rows lack, which once cost each change 10,000
+// lookups that tested nothing.
+func TestSharedLooksUpNoMoreColumnsThanTheRowHas(t *testing.T) {
+	owners := map[string][]string{"a": {`{"eq": ["channel_id", 3]}`}, "b": nil}
+	for i := range 10000 {
+		owners["b"] = append(owners["b"], fmt.Sprintf(`{"eq": ["absent_%d", 1]}`, i))
+	}
+	order := []string{"a", "b"}
+	shared := NewShared()
+	for _, owner := range order {
+		shared.Add(owner, subs(t, owners[owner]...))
+	}
+	r := shared.resources["messages"]
+	looked := 0
+	r.eachColumn(&view{row: row("id", "1", "channel_id", "3")}, func(string) { looked++ })
+	if looked != 1 {
+		t.Errorf("looked up %d columns, want 1", looked)
+	}
+	changes := []change.Change{
+		{Operation: change.Insert, NewRow: row("id", "1", "channel_id", "3")},
+		{Operation: change.Update, OldRowKind: change.OldFull, OldRow: row("id", "2", "channel_id", "3", "absent_7", "1"),
+			NewRow: row("id", "2", "channel_id", "4", "absent_7", "1")},
+	}
+	for i, c := range changes {
+		if got, want := shared.Match("messages", &c, nil), eachOwnersIndex(t, owners, order, &c); !reflect.DeepEqual(got, want) || len(got) == 0 {
+			t.Errorf("change %d: %+v, want %+v", i, got, want)
+		}
+	}
+}
+
 func TestSharedRemoveForgetsTheOwner(t *testing.T) {
 	shared := NewShared()
 	shared.Add("a", subs(t, `{"in": ["channel_id", [3, 4]]}`, ""))
