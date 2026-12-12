@@ -145,6 +145,9 @@ The config lists every app database to follow; unknown fields stop startup.
       "slot": "protobase_changes",
       "publication": "protobase_changes",
       "tail_transactions": 10000,
+      "tail_bytes": 67108864,
+      "max_row_bytes": 1048576,
+      "max_transaction_bytes": 16777216,
       "issuer": "https://shop.example",
       "key_files": ["/run/secrets/shop_changes_key"],
       "relay_key_files": ["/run/secrets/shop_relay_key"],
@@ -163,6 +166,8 @@ The config lists every app database to follow; unknown fields stop startup.
 - `publication`: must exist before startup, as [Postgres requirements](#postgres-requirements) says.
 - Slot and publication names are lowercase letters, digits and underscores, up to 63 characters, not starting with a digit.
 - `tail_transactions`: how many of the latest committed transactions stay in memory.
+- `tail_bytes`, 64 MiB when left out: the memory, about, those transactions may take; past it the oldest leave first, as past `tail_transactions`. The newest one always stays.
+- `max_row_bytes`, 1 MiB when left out, and `max_transaction_bytes`, 16 MiB when left out: the memory, about, one row change and one transaction may take before the service keeps only their keys, as [Size limits](#size-limits) says. Each bound is at least 65536, and `max_row_bytes` at most `max_transaction_bytes`.
 - `issuer`: the `iss` of the app's tokens, and the `source` of its events.
 - `key_files`: files that each hold one 32-byte key the app shares, base64url without padding. The first one encrypts cursors; every one opens tokens and cursors, so a new key goes first and the old one stays listed until what it sealed has expired.
 - `relay_key_files`: optional, files that each hold one key, in the format of `key_files`, that the [relay's connection](#the-relays-connection) authenticates with for this app. Keep them apart from `key_files`: a relay key opens no token or cursor.
@@ -219,7 +224,7 @@ Every change becomes one row of an Iceberg table per Postgres table, committed t
 - `segment_bytes`, `segment_seconds`: changes collect in memory until about `segment_bytes` of values or `segment_seconds` have passed since the first, at most 900, then go out as one Parquet file per table.
 - `retention_hours`: how long changes and table snapshots are kept, at most 2562047 (about 292 years).
 
-Each row holds `commit_lsn`, `xid`, `commit_time`, `seq` (the change's position in its transaction), `operation`, `actor` (the transaction's last `protobase_actor` message before the change), `unchanged` (the columns whose large values an update left unchanged and the WAL did not repeat), and three structs with a field per column: `key`, `old` and `new`, each null when the WAL sent no such row. A struct joins the table once a change has columns for it, as Parquet stores no empty struct. Booleans, integers, floats, bytea, dates and timestamps keep their types; every other type, such as numeric, uuid, json or time, is stored in its Postgres text format. A time stays text because Postgres allows `24:00:00`, which an Iceberg time cannot hold. <gap>A timestamp after the year 294246 stops the archive because Iceberg counts microseconds from 1970 and storing such a timestamp in another form is not implemented.</gap>
+Each row holds `commit_lsn`, `xid`, `commit_time`, `seq` (the change's position in its transaction), `operation` (`insert`, `update`, `delete`, `truncate`, or `too_large` for a change past the [size limits](#size-limits)), `actor` (the transaction's last `protobase_actor` message before the change), `unchanged` (the columns whose large values an update left unchanged and the WAL did not repeat), and three structs with a field per column: `key`, `old` and `new`, each null when the WAL sent no such row. A struct joins the table once a change has columns for it, as Parquet stores no empty struct. Booleans, integers, floats, bytea, dates and timestamps keep their types; every other type, such as numeric, uuid, json or time, is stored in its Postgres text format. A time stays text because Postgres allows `24:00:00`, which an Iceberg time cannot hold. <gap>A timestamp after the year 294246 stops the archive because Iceberg counts microseconds from 1970 and storing such a timestamp in another form is not implemented.</gap>
 
 Tables are partitioned by the hour of `commit_time`. Once an hour, every table of the app drops the hours that ended before its retention began, expires the snapshots older than the retention, and merges each finished hour's segment files.
 
@@ -260,6 +265,24 @@ Each committed transaction arrives once, in commit order, with its id, commit LS
 - Values keep Postgres' text format, and a null stays distinct from a large value an update left unchanged, which the WAL does not repeat.
 - The old row is only the key, and only on a delete or an update that changes the key, unless the table has `REPLICA IDENTITY FULL`; then it is the whole row.
 - The key is the primary key or replica identity index. <gap>Tables with REPLICA IDENTITY FULL get no key because a primary key lookup is not implemented.</gap>
+
+### Size limits
+
+The service counts what each row change and transaction takes in memory, about: its column names and values, and half a kilobyte for each change. Past a bound it keeps only keys, so a migration that rewrites a million rows costs it a few megabytes rather than gigabytes:
+
+- A row change past `max_row_bytes` keeps its key, its old row where that is only the key, and the key columns of its new row, so an update of the key still states both. It is marked too large.
+- A transaction past `max_transaction_bytes` keeps only a marker of the tables it changed, without rows. Its changes of `changes.revocations` and its `protobase_schema` messages stay whole; its other messages, broadcasts included, are dropped.
+
+Postgres still sends all of it: the service reads each change and lets go of what it does not keep, so it holds at most one change's message at a time beyond the bounds. Under `REPLICA IDENTITY FULL` a table has no key, so a row change of it cut to its keys keeps none.
+
+What each consumer gets of a row change or a table cut to keys:
+
+- **Live queries** of its table end with `gap`, and their pages read again.
+- **Pulling** with a token that reads its table gets `410`, and the consumer resyncs from a snapshot.
+- **Destinations** subscribed to its table get it with `"too_large": true`, whatever their conditions, which cannot be tested without the row: a row change with its operation and keys, to read the row by its key, and a table of an oversized transaction with only its `resource`, to read that table again. Named events of its resource are raised the same way, for every rule its operation meets. A relay destination gets none of an oversized transaction's broadcasts.
+- **The archive** keeps a row with operation `too_large`: for a row change with only its keys, and for an oversized transaction one row per table it changed with null `key`, `old` and `new`. That row marks a hole in the table's history.
+
+Each cut is logged as one warning that names the app, the table or the transaction, its size, the bound it passed and what each consumer gets. An app logs at most one such warning every 10 seconds; the next one counts those left out.
 
 A new slot exports a snapshot of the database exactly where its stream starts; when taking it fails, the new slot is dropped so the next start takes it again. <gap>The initial state cannot reach anyone because no consumer of the exported snapshot is implemented.</gap>
 
@@ -314,13 +337,14 @@ Every message is a CloudEvent in the structured JSON format, one per committed t
 - A `thin` payload holds the resource, operation and key; `raw` adds the old and new rows as the WAL states them, a truncate's `cascade` and `restart_identity`, and the actor of the last `protobase_actor` message before the change. A large value an update left unchanged is left out of `new`, never sent as null.
 - `subscriptions` names each subscription the change concerns by its position in the token's `subs`, with its effect, as [Conditions](#conditions) says.
 - The `id` stays the same on every replay of a transaction, so a consumer can drop a duplicate. It derives from the last key in `key_files`, so adding a new key first keeps it; retiring that last key changes every id.
+- A change the service held only the keys of, as [Size limits](#size-limits) says, ends a stream whose token reads its table with `410`.
 - A transaction the token may read nothing of sends nothing. When nothing was sent for 25 seconds, a `protobase.changes.position` event without data carries the cursor past what was skipped, which keeps the connection alive and the consumer's cursor current.
 
 ### Cursors
 
 Every event carries a `cursor`: the transaction's commit position and the database's epoch, its system identifier and timeline, encrypted with AES-256-GCM under a key derived from the app's key. A consumer keeps the cursor of the last event it handled and sends it back on its next connection; nothing is acknowledged. Cursors cannot be read or forged, and every cursor of one position resumes the same way.
 
-The service holds the last `tail_transactions` transactions in memory, from where its stream started. A cursor it can no longer resume from gets `410`, and the consumer resyncs from a snapshot; a WebSocket or event stream that falls that far behind is closed, and its reconnect gets the `410`.
+The service holds the last `tail_transactions` transactions in memory, up to `tail_bytes`, from where its stream started. A cursor it can no longer resume from gets `410`, and the consumer resyncs from a snapshot; a WebSocket or event stream that falls that far behind is closed, and its reconnect gets the `410`.
 
 - <gap>A cursor older than the in-memory tail cannot resume because replay from the archive is not implemented.</gap>
 - <gap>Cursors cannot survive a failover or a restore because a mapping between timelines is not implemented.</gap>
@@ -389,7 +413,7 @@ From the service:
           "subscriptions": [ { "id": 0, "effect": "update" } ] } ] } ] } }
   ```
 
-- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration) or waited longer for it than their `lag_seconds`, or its entry alone would make an event larger than 16 MiB. The registration ends, and the page reads again.
+- `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration) or waited longer for it than their `lag_seconds`, or its entry alone would make an event larger than 16 MiB, or the service held only the keys of a change of its tables, as [Size limits](#size-limits) says. The registration ends, and the page reads again.
 - `{"type": "revoked", "app", "id"}`: the app revoked the registration's session, before any change committed after the revocation. The registration ends.
 - `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a sub with nothing to look it up by, as [Efficient live queries](#efficient-live-queries) says, a live query past the app's [`live` bounds](#configuration), a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`. A register is also refused at once while earlier registers of its app wait to be applied that the relay sent in 8 MiB, tens of thousands of a page's, such as while the service matches a large transaction of the app, so one app's backlog holds up none of the other apps on the connection; it may register again after a moment. An unregister is never refused.
 

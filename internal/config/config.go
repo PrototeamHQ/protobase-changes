@@ -20,6 +20,14 @@ type App struct {
 	Publication string `json:"publication"`
 	// TailTransactions bounds how many committed transactions stay in memory.
 	TailTransactions int `json:"tail_transactions"`
+	// TailBytes bounds the memory the transactions in memory take, about.
+	TailBytes *int64 `json:"tail_bytes"`
+	// MaxRowBytes bounds the memory one change's rows take, about: a larger
+	// change keeps only its key.
+	MaxRowBytes *int64 `json:"max_row_bytes"`
+	// MaxTransactionBytes bounds the memory one transaction takes, about: a
+	// larger one keeps only a marker of its tables.
+	MaxTransactionBytes *int64 `json:"max_transaction_bytes"`
 	// Archive is optional: without it, nothing confirms the slot.
 	Archive *Archive `json:"archive"`
 	// Issuer is the iss every token of the app carries, and the source of its events.
@@ -122,6 +130,9 @@ func (c Config) validate() error {
 		}
 		if app.Issuer == "" {
 			return fmt.Errorf("config: app %q has no issuer", app.Name)
+		}
+		if err := app.validateSizes(); err != nil {
+			return fmt.Errorf("config: app %q %w", app.Name, err)
 		}
 		if len(app.KeyFiles) == 0 {
 			return fmt.Errorf("config: app %q lists no key_files", app.Name)

@@ -32,6 +32,13 @@ type Entry struct {
 
 func (e *Entry) Commit() pglogrepl.LSN { return e.Tx.CommitLSN }
 
+// entryOverhead is what an entry takes in memory besides its transaction's
+// changes and messages.
+const entryOverhead = 256
+
+// Size is about the memory e takes.
+func (e *Entry) Size() int64 { return entryOverhead + e.Tx.Size }
+
 // ErrNotReady means the feed's stream has not started, or has not yet read
 // all the WAL there was when it connected, so revocations in it may be missing.
 var ErrNotReady = errors.New("the change stream has not caught up")
@@ -81,7 +88,7 @@ func New(app config.App, ring keys.Ring, log *slog.Logger) (*Feed, error) {
 	}
 	return &Feed{
 		App: app, Keys: ring, Cursors: codec, Revoked: revoke.New(),
-		tail: tail.New[*Entry](app.TailTransactions), log: log.With("app", app.Name),
+		tail: tail.New[*Entry](app.TailTransactions, app.TailLimit()), log: log.With("app", app.Name),
 		readyCh: make(chan struct{}), horizon: newHorizon(app.TailTransactions),
 	}, nil
 }
@@ -206,7 +213,7 @@ func (f *Feed) Append(tx *change.Transaction) {
 	f.signalReady()
 	// Under mu, so SnapshotStart never sees the floor of a drop the horizon
 	// does not know yet.
-	if dropped, ok := f.tail.Append(&Entry{Tx: tx, Cursor: f.Cursors.Seal(at), ID: f.Cursors.ID(at), At: now}); ok {
+	for _, dropped := range f.tail.Append(&Entry{Tx: tx, Cursor: f.Cursors.Seal(at), ID: f.Cursors.ID(at), At: now}) {
 		f.horizon.drop(dropped.Tx.Xid)
 	}
 }

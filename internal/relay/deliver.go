@@ -101,6 +101,15 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 	if due == 0 {
 		return nil, over
 	}
+	// The service holds no rows of a transaction past its bound: its live
+	// queries read again.
+	if o := entry.Tx.Oversized; o != nil {
+		tables := make([]change.Table, len(o.Tables))
+		for i, t := range o.Tables {
+			tables[i] = t.Table
+		}
+		over = append(over, w.dueOn(tables, ids)...)
+	}
 	rows, budget := w.feed.App.Live.Rows(), uint64(w.feed.App.Live.Tests())
 	tested := w.index.Tests()
 
@@ -110,12 +119,17 @@ func (w *worker) items(entry *feed.Entry, ids []string) (items []Entry, over []s
 	names := map[string]string{}
 	for i := range entry.Tx.Changes {
 		if w.index.Tests()-tested > budget {
-			over = append(over, w.dueOn(entry.Tx.Changes[i:], ids)...)
+			over = append(over, w.dueOn(tablesOf(entry.Tx.Changes[i:]), ids)...)
 			break
 		}
 		c := &entry.Tx.Changes[i]
 		resource, ok := event.Resource(c.Table)
 		if !ok {
+			continue
+		}
+		// A row cut to its key meets no condition the service can test.
+		if c.TooLarge {
+			over = append(over, w.dueOn([]change.Table{c.Table}, ids)...)
 			continue
 		}
 		w.hits = w.index.Match(resource, c, w.hits[:0])
@@ -215,13 +229,22 @@ func (w *worker) overBound(r *registration) {
 	w.index.Remove(r.id)
 }
 
-// dueOn takes the due registrations of ids with a subscription to a table
-// that changes changes out of the transaction being matched, as overBound
-// does, and returns them.
-func (w *worker) dueOn(changes []change.Change, ids []string) []string {
-	resources := map[string]bool{}
+// tablesOf lists the tables changes change.
+func tablesOf(changes []change.Change) []change.Table {
+	tables := make([]change.Table, len(changes))
 	for i := range changes {
-		if resource, ok := event.Resource(changes[i].Table); ok {
+		tables[i] = changes[i].Table
+	}
+	return tables
+}
+
+// dueOn takes the due registrations of ids with a subscription to one of
+// tables out of the transaction being matched, as overBound does, and
+// returns them.
+func (w *worker) dueOn(tables []change.Table, ids []string) []string {
+	resources := map[string]bool{}
+	for _, t := range tables {
+		if resource, ok := event.Resource(t); ok {
 			resources[resource] = true
 		}
 	}
