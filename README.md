@@ -360,6 +360,8 @@ INSERT INTO changes.revocations (sid, exp) VALUES ('s9', 1795480000);
 
 A stream of that session stops before any change committed after the revocation, and new requests get `401`. A stream also ends when its token expires, and the consumer reconnects with a fresh token and its cursor. The service remembers a revoked session until its `exp`. Only an insert revokes: updating or deleting a row lifts nothing. The app deletes the rows whose `exp` has passed, such as in the same transaction as above, so the table holds only revocations in force. Before a stream serves, it reads every revocation still in force from the table, inside a new slot's exported snapshot or, for a slot it reuses, as the table stands then, and the WAL brings the ones after. So a restart, or a slot that lost its WAL, still knows every revocation, and the slot never keeps WAL for one. An app database without the table answers `503` until `--migrate` has run.
 
+A row whose `sid` is `access:` and an access, such as `access:7f3a`, revokes every live query on [the relay's connection](#the-relays-connection) whose register names that `access`, a visitor's as well as a person's, while their sessions go on. So when the app's access rules change, it revokes the access its earlier live tokens were granted under, with `exp` when the last of them expires, and each page reads again under the new rules. Keep session ids from starting with `access:`.
+
 ### Answers
 
 - `400`: an invalid cursor, or invalid subscription conditions.
@@ -393,6 +395,7 @@ From the relay:
 - `id` is the relay's own id of the registration, unique within the app.
 - `subs` are the live token's subscriptions, as [Conditions](#conditions) says.
 - `sid` is the session that [revokes](#revocation) the registration, or `"anonymous": true` for a visitor's token without one.
+- `access`, optional, names what the live token was granted under, such as a version of the app's access rules, as a non-empty string the service does not read. A revocation of `access:` followed by that string ends the registration too, a visitor's included, as [Revocation](#revocation) says.
 - `fields` are the columns each change carries in `old` and `new`, besides its `key`; without them a change holds only the key, as a `thin` payload does.
 - `snapshot` is the `pg_current_snapshot()` text, `xmin:xmax:xip`, of the transaction the page read in. The registration gets each transaction the snapshot did not see: one whose xid is at or past `xmax`, or in `xip`. Unlike a WAL position read in the same transaction, this is exact: Postgres can make a transaction visible before one that committed earlier in the WAL.
 - `cursor` instead resumes after the cursor of an event, as a pull does.
@@ -414,12 +417,12 @@ From the service:
   ```
 
 - `{"type": "gap", "app", "id"}`: the service no longer holds every transaction after the registration's start, or it fell that far behind, or a transaction would take more work for it than the app's [`live` bounds](#configuration) or waited longer for it than their `lag_seconds`, or its entry alone would make an event larger than 16 MiB, or the service held only the keys of a change of its tables, as [Size limits](#size-limits) says. The registration ends, and the page reads again.
-- `{"type": "revoked", "app", "id"}`: the app revoked the registration's session, before any change committed after the revocation. The registration ends.
+- `{"type": "revoked", "app", "id"}`: the app revoked the registration's session or its `access`, before any change committed after the revocation. The registration ends.
 - `{"type": "refused", "app", "id", "reason"}`: the register is not served, such as for an app the key does not cover, a taken id, invalid conditions, a sub whose `where` has nothing to look it up by, as [Efficient live queries](#efficient-live-queries) says, a live query past the app's [`live` bounds](#configuration), a snapshot or cursor that does not open, or a start that is not exactly one of `snapshot` and `cursor`. A register is also refused at once while earlier registers of its app wait to be applied that the relay sent in 8 MiB, tens of thousands of a page's, such as while the service matches a large transaction of the app, so one app's backlog holds up none of the other apps on the connection; it may register again after a moment. An unregister is never refused: unregisters may wait in 8 MiB more, and one past that closes the connection with `1013`, which ends all its registrations, rather than leave its registration in place.
 
 A message that is not one of the relay's closes the connection with `1008`. Registrations wait while the app's stream has not caught up, as a pull gets `503`. A snapshot is checked against the snapshot the stream took when it started and the transactions the in-memory tail dropped since: it must have seen every one. The service keeps the xids of as many dropped transactions as the tail holds; of older ones it keeps only the newest, so a snapshot that lists a transaction up to that one as in progress gets `gap` too. <gap>A snapshot taken while a transaction runs that began before the dropped transactions whose xids are kept gets gap, because keeping every dropped xid is not implemented.</gap>
 
-The recorded sessions in [`tests/relay-sessions/`](tests/relay-sessions) hold every frame of real sessions in both directions, one JSON file each: a register from a snapshot, a register from a cursor, `gap`, `revoked`, `refused` and unregister, each with its matched changes. The integration tests write them against real Postgres, so the relay's tests replay them as they are.
+The recorded sessions in [`tests/relay-sessions/`](tests/relay-sessions) hold every frame of real sessions in both directions, one JSON file each: a register from a snapshot, a register from a cursor, `gap`, `revoked`, `revoked` by `access`, `refused` and unregister, each with its matched changes. The integration tests write them against real Postgres, so the relay's tests replay them as they are.
 
 ### Efficient live queries
 

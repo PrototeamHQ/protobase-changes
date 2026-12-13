@@ -105,6 +105,47 @@ func TestRevocationEndsTheRegistration(t *testing.T) {
 	expect(t, r.step(), "revoked r2")
 }
 
+func TestARevokedAccessEndsEveryRegistrationGrantedUnderIt(t *testing.T) {
+	f := newFeed(t, 10)
+	r := newRelay(t, f)
+	from := map[string]any{"cursor": seal(f, 100)}
+	with := func(more map[string]any) map[string]any {
+		out := map[string]any{"cursor": seal(f, 100)}
+		for k, v := range more {
+			out[k] = v
+		}
+		return out
+	}
+	r.post(register("person", with(map[string]any{"access": "rules-1"})))
+	r.post(register("visitor", with(map[string]any{"sid": "", "anonymous": true, "access": "rules-1"})))
+	r.post(register("other", with(map[string]any{"access": "rules-2"})))
+	r.post(register("none", from))
+	insert(f, 11, 110)
+	expect(t, r.step(), "none:11", "other:11", "person:11", "visitor:11")
+	// Signed in or not, both granted under rules-1 end; the session lives on.
+	insert(f, 12, 120, revocation(AccessPrefix+"rules-1"))
+	expect(t, r.step(), "revoked person", "revoked visitor", "none:12", "other:12")
+	// A register granted under the revoked access ends at once.
+	r.post(register("late", map[string]any{"cursor": seal(f, 120), "sid": "", "anonymous": true, "access": "rules-1"}))
+	r.post(register("fresh", map[string]any{"cursor": seal(f, 120), "access": "rules-3"}))
+	insert(f, 13, 130)
+	expect(t, r.step(), "revoked late", "fresh:13", "none:13", "other:13")
+	// The session's own revocation still ends one that names an access.
+	insert(f, 14, 140, revocation("s9"))
+	expect(t, r.step(), "revoked fresh", "revoked none", "revoked other")
+}
+
+func TestARegisterWithAnEmptyAccessIsRefused(t *testing.T) {
+	f := newFeed(t, 10)
+	r := newRelay(t, f)
+	r.post(register("r1", map[string]any{"cursor": seal(f, 100), "access": ""}))
+	sent := r.step()
+	expect(t, sent, "refused r1")
+	if reason := sent[0].(Notice).Reason; reason != "access is empty" {
+		t.Fatalf("refused because %q", reason)
+	}
+}
+
 func TestUnregisterStopsItsChanges(t *testing.T) {
 	f := newFeed(t, 10)
 	r := newRelay(t, f)

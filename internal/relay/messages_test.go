@@ -12,6 +12,9 @@ func TestParse(t *testing.T) {
 		m.Cursor != "c" || len(m.Subs) != 1 || m.Subs[0].Resource != "messages" || m.Fields[0] != "body" {
 		t.Fatalf("got %+v %v", m, err)
 	}
+	if m, err := parse([]byte(`{"type":"register","app":"shop","id":"r1","anonymous":true,"access":"rules-1"}`)); err != nil || *m.Access != "rules-1" {
+		t.Fatalf("register with access %+v %v", m, err)
+	}
 	if m, err := parse([]byte(`{"type":"unregister","app":"shop","id":"r1"}` + "\n")); err != nil || m.Type != UnregisterType {
 		t.Fatalf("unregister %+v %v", m, err)
 	}

@@ -1,0 +1,232 @@
+{
+  "frames": [
+    {
+      "from": "relay",
+      "message": {
+        "access": "rules-pcs_test_234159_087947639",
+        "app": "shop",
+        "fields": [
+          "body"
+        ],
+        "id": "person",
+        "sid": "s-person",
+        "snapshot": "756:756:",
+        "subs": [
+          {
+            "resource": "pcs_test_234159_087947639",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
+          }
+        ],
+        "type": "register"
+      }
+    },
+    {
+      "from": "relay",
+      "message": {
+        "access": "rules-pcs_test_234159_087947639",
+        "anonymous": true,
+        "app": "shop",
+        "fields": [
+          "body"
+        ],
+        "id": "visitor",
+        "sid": "",
+        "snapshot": "756:756:",
+        "subs": [
+          {
+            "resource": "pcs_test_234159_087947639",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
+          }
+        ],
+        "type": "register"
+      }
+    },
+    {
+      "from": "relay",
+      "message": {
+        "access": "rules-pcs_test_234159_087947639-next",
+        "app": "shop",
+        "fields": [
+          "body"
+        ],
+        "id": "other",
+        "sid": "s-other",
+        "snapshot": "756:756:",
+        "subs": [
+          {
+            "resource": "pcs_test_234159_087947639",
+            "where": {
+              "in": [
+                "id",
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ]
+            }
+          }
+        ],
+        "type": "register"
+      }
+    },
+    {
+      "from": "service",
+      "message": {
+        "specversion": "1.0",
+        "id": "T--CIJbgjbXj0BIYcW8Jqg",
+        "source": "https://shop.example",
+        "type": "protobase.changes.transaction",
+        "time": "2026-12-12T23:42:00.751088Z",
+        "datacontenttype": "application/json",
+        "app": "shop",
+        "data": {
+          "registrations": [
+            {
+              "id": "other",
+              "cursor": "jWxc2McJHDDI0Hx8993m3Usnk9o2wQRQqezCAQdu0YbXClp4bHr-1vZN103FqLKNmw",
+              "changes": [
+                {
+                  "resource": "pcs_test_234159_087947639",
+                  "operation": "insert",
+                  "key": {
+                    "id": "1"
+                  },
+                  "new": {
+                    "body": "before"
+                  },
+                  "subscriptions": [
+                    {
+                      "id": 0,
+                      "effect": "enter"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "person",
+              "cursor": "jWxc2McJHDDI0Hx8993m3Usnk9o2wQRQqezCAQdu0YbXClp4bHr-1vZN103FqLKNmw",
+              "changes": [
+                {
+                  "resource": "pcs_test_234159_087947639",
+                  "operation": "insert",
+                  "key": {
+                    "id": "1"
+                  },
+                  "new": {
+                    "body": "before"
+                  },
+                  "subscriptions": [
+                    {
+                      "id": 0,
+                      "effect": "enter"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "visitor",
+              "cursor": "jWxc2McJHDDI0Hx8993m3Usnk9o2wQRQqezCAQdu0YbXClp4bHr-1vZN103FqLKNmw",
+              "changes": [
+                {
+                  "resource": "pcs_test_234159_087947639",
+                  "operation": "insert",
+                  "key": {
+                    "id": "1"
+                  },
+                  "new": {
+                    "body": "before"
+                  },
+                  "subscriptions": [
+                    {
+                      "id": 0,
+                      "effect": "enter"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "from": "service",
+      "message": {
+        "type": "revoked",
+        "app": "shop",
+        "id": "person"
+      }
+    },
+    {
+      "from": "service",
+      "message": {
+        "type": "revoked",
+        "app": "shop",
+        "id": "visitor"
+      }
+    },
+    {
+      "from": "service",
+      "message": {
+        "specversion": "1.0",
+        "id": "hZtoNveyn45JoPBjYbWw4Q",
+        "source": "https://shop.example",
+        "type": "protobase.changes.transaction",
+        "time": "2026-12-12T23:42:00.806917Z",
+        "datacontenttype": "application/json",
+        "app": "shop",
+        "data": {
+          "registrations": [
+            {
+              "id": "other",
+              "cursor": "o6CzUriE8bJ2xxtv1Hech2SlMsAToHBZRz_W-QqWjkU3oz5ylKrneGECOtCJqojB9A",
+              "changes": [
+                {
+                  "resource": "pcs_test_234159_087947639",
+                  "operation": "insert",
+                  "key": {
+                    "id": "2"
+                  },
+                  "new": {
+                    "body": "after"
+                  },
+                  "subscriptions": [
+                    {
+                      "id": 0,
+                      "effect": "enter"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "session": "revoked-access"
+}
