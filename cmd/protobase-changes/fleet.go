@@ -32,9 +32,11 @@ func newFleet(listen string, log *slog.Logger, failed func(error)) *fleet {
 // apply runs the apps of cfg instead of the fleet's. It starts the apps cfg
 // adds and stops those it leaves out. An app whose entry or key files'
 // keys changed stops and starts again, as on a restart of the service, and
-// the others go on untouched. The endpoints serve the new apps at once. When
-// cfg cannot run, such as with another listen address, an unreadable key
-// file or a catalog that cannot be opened, apply changes nothing.
+// the others go on untouched. Whether an app's database sleeps is no change
+// of its entry: the app goes on, and only stops or starts reading it. The
+// endpoints serve the new apps at once. When cfg cannot run, such as with
+// another listen address, an unreadable key file or a catalog that cannot
+// be opened, apply changes nothing.
 func (f *fleet) apply(ctx context.Context, cfg config.Config) error {
 	if cfg.Listen != f.listen {
 		return fmt.Errorf("listen cannot change without a restart, from %q to %q", f.listen, cfg.Listen)
@@ -71,6 +73,9 @@ func (f *fleet) apply(ctx context.Context, cfg config.Config) error {
 	for _, a := range fresh {
 		a.start(ctx, f.log, f.failed)
 	}
+	for _, c := range cfg.Apps {
+		next[c.Name].setSleeping(c.Sleeping)
+	}
 	f.apps = next
 	return nil
 }
@@ -79,6 +84,7 @@ func (f *fleet) apply(ctx context.Context, cfg config.Config) error {
 // one and logs why when it is invalid or cannot run.
 func (f *fleet) reload(ctx context.Context, read func() (config.Config, error)) {
 	before := f.apps
+	wasSleeping := sleepingOf(before)
 	cfg, err := read()
 	if err == nil {
 		err = f.apply(ctx, cfg)
@@ -88,7 +94,8 @@ func (f *fleet) reload(ctx context.Context, read func() (config.Config, error)) 
 		return
 	}
 	started, stopped, restarted := compare(before, f.apps)
-	f.log.Info("reloaded the config", "started", started, "stopped", stopped, "restarted", restarted)
+	slept, woke := switched(before, wasSleeping, f.apps)
+	f.log.Info("reloaded the config", "started", started, "stopped", stopped, "restarted", restarted, "slept", slept, "woke", woke)
 }
 
 // stop stops every app.
@@ -117,6 +124,33 @@ func compare(before, after map[string]*app) (started, stopped, restarted []strin
 		}
 	}
 	return started, stopped, restarted
+}
+
+// sleepingOf returns whether each app's database sleeps.
+func sleepingOf(apps map[string]*app) map[string]bool {
+	out := map[string]bool{}
+	for name, a := range apps {
+		out[name] = a.sleeping()
+	}
+	return out
+}
+
+// switched names the apps that after kept from before whose database went
+// to sleep, and those whose database woke. wasSleeping is whether each app
+// of before slept.
+func switched(before map[string]*app, wasSleeping map[string]bool, after map[string]*app) (slept, woke []string) {
+	for _, name := range slices.Sorted(maps.Keys(after)) {
+		a := after[name]
+		if before[name] != a || wasSleeping[name] == a.sleeping() {
+			continue
+		}
+		if a.sleeping() {
+			slept = append(slept, name)
+		} else {
+			woke = append(woke, name)
+		}
+	}
+	return slept, woke
 }
 
 func feedsOf(apps map[string]*app) map[string]*feed.Feed {

@@ -60,6 +60,8 @@ func status(err error) (int, string) {
 		return http.StatusConflict, "a set issued later is kept"
 	case errors.Is(err, destination.ErrUnknown):
 		return http.StatusNotFound, "unknown destination"
+	case errors.Is(err, destination.ErrSleeping):
+		return http.StatusServiceUnavailable, "the app's database sleeps; try again once it wakes"
 	case errors.Is(err, destination.ErrNotLoaded):
 		return http.StatusServiceUnavailable, "the app's destinations are not loaded yet"
 	case errors.Is(err, errBody):

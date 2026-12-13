@@ -47,6 +47,9 @@ type App struct {
 	Quotas Quotas `json:"quotas"`
 	// Live bounds the work of the relay's live queries of the app.
 	Live Live `json:"live"`
+	// Sleeping says the app's database sleeps: nothing connects to it until
+	// a reload says it woke, and everything the app serves stays as it is.
+	Sleeping bool `json:"sleeping"`
 }
 
 // Quotas bound one app's share of the process; a quota left out is unlimited.
