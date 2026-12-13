@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,10 +42,6 @@ type service struct {
 // connection serves both.
 func startService(t *testing.T, apps []appDB) *service {
 	t.Helper()
-	// Elsewhere the service's memory and CPU would read as 0, and pass.
-	if runtime.GOOS != "linux" {
-		t.Fatalf("the load suite runs on Linux only: it reads the service's memory and CPU from /proc, which %s lacks", runtime.GOOS)
-	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "protobase-changes")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/protobase-changes")
@@ -111,6 +106,10 @@ func startService(t *testing.T, apps []appDB) *service {
 			t.Logf("service log:\n%s", tail)
 		}
 	})
+	// Unread, the service's memory and CPU would be 0, and pass.
+	if err := s.stats.readable(); err != nil {
+		t.Fatalf("the load suite reads the service's memory and CPU from /proc, as on Linux, and cannot: %v", err)
+	}
 	return s
 }
 
@@ -175,6 +174,22 @@ func (p *processStats) takePeak() int64 {
 	peak := p.peak
 	p.peak = p.rss()
 	return peak
+}
+
+// readable returns why the process's memory and CPU cannot be read, if they
+// cannot.
+func (p *processStats) readable() error {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", p.pid))
+	if err != nil {
+		return err
+	}
+	if _, rest, _ := strings.Cut(string(data), ") "); len(strings.Fields(rest)) < 13 {
+		return fmt.Errorf("/proc/%d/stat holds no CPU times", p.pid)
+	}
+	if p.rss() == 0 {
+		return fmt.Errorf("/proc/%d/status holds no resident memory", p.pid)
+	}
+	return nil
 }
 
 // rss is the process's resident memory in bytes, 0 once it is gone.
