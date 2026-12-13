@@ -29,8 +29,8 @@ type phase struct {
 
 // TestLoad runs each phase in turn and reports, for each, what the quiet app
 // saw and what the service took. It fails when the relay connection ends,
-// when a change of the quiet app never reaches the relay, or when one takes
-// longer than a second.
+// when a change of the quiet app never reaches the relay, when one takes
+// longer than a second, or when the noisy app's writers fail.
 func TestLoad(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
@@ -130,6 +130,15 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			pages.openPage(ctx, fmt.Sprint(prefix, i), snap, []string{"body"}, sub("items", and(eq("tenant", 1), eq("user_id", i))))
 		}
 	}
+	// checkedFlood is flood, failing the test, without stopping it, on an
+	// error.
+	checkedFlood := func(ctx context.Context, writers int, d time.Duration, write func(context.Context) error) int64 {
+		n, err := flood(ctx, writers, d, write)
+		if err != nil {
+			t.Errorf("writers: %v", err)
+		}
+		return n
+	}
 	var nextID atomic.Int64
 	nextID.Store(10_000_000)
 	// insertTen inserts 10 rows, each of one of 12,000 users.
@@ -189,7 +198,7 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 				pages.openPage(ctx, fmt.Sprint("a", i), snap, []string{"body"}, subs...)
 			}
 			wait(ctx, 2*time.Second)
-			n := flood(ctx, 4, 15*time.Second, insertTen)
+			n := checkedFlood(ctx, 4, 15*time.Second, insertTen)
 			pages.closeAll(ctx)
 			return fmt.Sprintf("100 pages of 999 equalities each, on 99,900 columns the table lacks, then 4 writers commit %d transactions of 10 rows in 15 s", n)
 		}},
@@ -199,18 +208,18 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 				pages.openPage(ctx, fmt.Sprint("w", i), snap, []string{"body"}, sub("items", nil))
 			}
 			wait(ctx, 2*time.Second)
-			n := flood(ctx, 4, 15*time.Second, insertTen)
+			n := checkedFlood(ctx, 4, 15*time.Second, insertTen)
 			pages.closeAll(ctx)
 			return fmt.Sprintf("10,000 pages of every row of the table, then 4 writers commit %d transactions of 10 rows in 15 s", n)
 		}},
 		{name: "thousands of live queries", run: func(ctx context.Context) string {
 			openUsers(ctx, "m", 0, 12000)
 			wait(ctx, 2*time.Second)
-			n := flood(ctx, 4, 15*time.Second, insertTen)
+			n := checkedFlood(ctx, 4, 15*time.Second, insertTen)
 			return fmt.Sprintf("12,000 pages of one user each, then 4 writers commit %d transactions of 10 rows in 15 s", n)
 		}},
 		{name: "write flood", run: func(ctx context.Context) string {
-			n := flood(ctx, 16, 15*time.Second, func(ctx context.Context) error {
+			n := checkedFlood(ctx, 16, 15*time.Second, func(ctx context.Context) error {
 				id := nextID.Add(1)
 				_, err := noisy.Exec(ctx, "INSERT INTO items (id, tenant, user_id, body) VALUES ($1, 1, $2, 'w')", id, id%12000)
 				return err
@@ -230,7 +239,7 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 				return err
 			}
 			written := make(chan int64, 1)
-			go func() { written <- flood(ctx, 2, 20*time.Second, insertWide) }()
+			go func() { written <- checkedFlood(ctx, 2, 20*time.Second, insertWide) }()
 			wait(ctx, 8*time.Second)
 			snap := mustSnapshot(t, ctx, noisy)
 			for i := range 5000 {
@@ -250,24 +259,39 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 	}
 }
 
-// flood runs write on writers connections for d, and returns how many succeeded.
-func flood(ctx context.Context, writers int, d time.Duration, write func(context.Context) error) int64 {
+// flood runs write on writers connections for d, and returns how many
+// succeeded. It stops at the first error that d running out did not cause,
+// and returns it, as it returns an error when no write succeeded.
+func flood(ctx context.Context, writers int, d time.Duration, write func(context.Context) error) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	var n atomic.Int64
-	done := make(chan struct{}, writers)
+	errs := make(chan error, writers)
 	for range writers {
 		go func() {
-			defer func() { done <- struct{}{} }()
 			for ctx.Err() == nil {
-				if write(ctx) == nil {
+				err := write(ctx)
+				if err == nil {
 					n.Add(1)
+					continue
+				}
+				if ctx.Err() == nil {
+					cancel()
+					errs <- err
+					return
 				}
 			}
+			errs <- nil
 		}()
 	}
+	var first error
 	for range writers {
-		<-done
+		if err := <-errs; err != nil && first == nil {
+			first = err
+		}
 	}
-	return n.Load()
+	if first == nil && n.Load() == 0 {
+		first = fmt.Errorf("no write succeeded in %s", d)
+	}
+	return n.Load(), first
 }
