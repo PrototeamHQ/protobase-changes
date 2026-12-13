@@ -17,7 +17,7 @@ A run takes about two minutes. It logs one line for each phase, and `PCS_LOAD_RE
 
 ## What it checks
 
-The test fails when the relay connection ends, when a change of the quiet app never reaches the relay, when one takes longer than a second, when a million-row transaction raises the service's memory by more than 64 MiB, or when a live query on columns the rows lack, or one that opens while the app's tail is full, ends with `gap`: the first as one does when matching falls behind, the second as one placed where the next transaction the tail drops leaves it. The test also fails when the noisy app's writers get an error or commit nothing, or when a page cannot take the snapshot to read again. For each phase it also reports the service's peak resident memory and CPU, and what the relay was sent, by app and kind.
+The test fails when the relay connection ends, when a change of the quiet app never reaches the relay, when one takes longer than a second, when a million-row transaction raises the service's memory by more than 64 MiB, or when a live query on columns the rows lack, or one that opens while the app's tail is full, ends with `gap`: the first as one does when matching falls behind, the second as one placed where the next transaction the tail drops leaves it. In that phase a transaction leaves the tail every few milliseconds, often enough to land between a page's placing and its first read, yet the tail takes most of a minute to turn over, so a correct service places each page long before the tail drops what its snapshot did not see. The test also fails when the noisy app's writers get an error or commit nothing, or when a page cannot take the snapshot to read again. For each phase it also reports the service's peak resident memory and CPU, and what the relay was sent, by app and kind.
 
 | Phase | What the noisy app does |
 |---|---|
@@ -30,7 +30,7 @@ The test fails when the relay connection ends, when a change of the quiet app ne
 | live queries of a whole table | 10,000 pages of every row of the table, then 4 writers insert 10 rows at a time for 15 s |
 | thousands of live queries | 12,000 pages of one user each, then 4 writers insert 10 rows at a time for 15 s |
 | write flood | the pages stay open, and 16 writers insert one row at a time for 15 s |
-| pages opened while the tail is full | 2 writers insert 10 rows of 8 KB at a time for 20 s, which fills the app's 64 MiB tail; 8 s in, 5,000 pages of one user each open |
+| pages opened while the tail is full | 12,000 one-row transactions fill the app's tail of 10,000; then 2 writers insert one row every 10 ms for 15 s, each transaction dropping the oldest, while 5,000 pages of the users they change open |
 | register flood | 30,000 registers sent at once |
 
 Pages whose registration gets `gap` read again after a second and register anew, as the relay's pages do.

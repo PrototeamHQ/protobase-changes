@@ -237,26 +237,40 @@ func phases(t *testing.T, noisy *pgxpool.Pool, pages *pages) []phase {
 			return fmt.Sprintf("the pages stay open, and 16 writers commit %d one-row transactions in 15 s", n)
 		}},
 		{name: "pages opened while the tail is full", noGap: true, run: func(ctx context.Context) string {
-			// Rows of 8 KB fill the noisy app's 64 MiB tail within seconds,
-			// after which each transaction drops the oldest.
-			insertWide := func(ctx context.Context) error {
-				var rows []string
-				for range 10 {
-					rows = append(rows, fmt.Sprintf("(%d, 1, %d, repeat('x', 8000))", nextID.Add(1), nextID.Load()%12000))
-				}
-				_, err := noisy.Exec(ctx, "INSERT INTO items (id, tenant, user_id, body) VALUES "+strings.Join(rows, ","))
-				return err
-			}
+			// 12,000 one-row transactions fill the noisy app's tail of 10,000
+			// by count, well under its bytes, after which each transaction
+			// drops the oldest. One statement commits them, without waiting
+			// for the disk, as only the stream reads them.
+			last := nextID.Add(12000)
+			exec(ctx, fmt.Sprintf(`DO $$ BEGIN
+				PERFORM set_config('synchronous_commit', 'off', false);
+				FOR i IN %d..%d LOOP
+					INSERT INTO items (id, tenant, user_id, body) VALUES (i, 1, i %% 5000, 'w');
+					COMMIT;
+				END LOOP;
+				PERFORM set_config('synchronous_commit', 'on', false);
+			END $$`, last-11999, last))
+			// Writers then drop a transaction every 5 ms or more, each a
+			// change of a user whose page opens, while the tail takes 50 s or
+			// more to turn over: a page is placed long before the tail drops
+			// what its snapshot did not see, so no gap is its own.
 			written := make(chan int64, 1)
-			go func() { written <- checkedFlood(ctx, 2, 20*time.Second, insertWide) }()
-			wait(ctx, 8*time.Second)
+			go func() {
+				written <- checkedFlood(ctx, 2, 15*time.Second, func(ctx context.Context) error {
+					wait(ctx, 10*time.Millisecond)
+					id := nextID.Add(1)
+					_, err := noisy.Exec(ctx, "INSERT INTO items (id, tenant, user_id, body) VALUES ($1, 1, $2, 'w')", id, id%5000)
+					return err
+				})
+			}()
+			wait(ctx, time.Second)
 			snap := mustSnapshot(t, ctx, noisy)
 			for i := range 5000 {
 				pages.openPage(ctx, fmt.Sprint("t", i), snap, nil, sub("items", and(eq("tenant", 1), eq("user_id", i))))
 			}
 			n := <-written
 			pages.closeAll(ctx)
-			return fmt.Sprintf("2 writers commit %d transactions of 10 rows of 8 KB in 20 s, which fill the tail; 8 s in, 5,000 pages of one user each open", n)
+			return fmt.Sprintf("12,000 one-row transactions fill the tail of 10,000; then 2 writers commit %d more in 15 s, each dropping the oldest, while 5,000 pages of the users they change open", n)
 		}},
 		{name: "register flood", run: func(ctx context.Context) string {
 			wait(ctx, 2*time.Second)
