@@ -22,6 +22,12 @@ type pages struct {
 	mu     sync.Mutex
 	open   map[string]page
 	reread map[string]bool
+
+	// sending orders the registers of rereadLoop against closeAll, so a
+	// page is either registered before closeAll unregisters it or, closed,
+	// not registered at all. gap, which the relay's reader calls, never
+	// takes it.
+	sending sync.Mutex
 }
 
 type page struct {
@@ -56,13 +62,20 @@ func (p *pages) rereadLoop(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("the %s app's pages cannot read again: %w", p.app, err)
 		}
-		for id := range ids {
-			p.mu.Lock()
-			pg, ok := p.open[id]
-			p.mu.Unlock()
-			if ok {
-				p.relay.register(ctx, p.app, id, snap, pg.fields, pg.subs...)
-			}
+		p.registerOpen(ctx, ids, snap)
+	}
+}
+
+// registerOpen registers again those of ids that are still open, from snap.
+func (p *pages) registerOpen(ctx context.Context, ids map[string]bool, snap string) {
+	p.sending.Lock()
+	defer p.sending.Unlock()
+	for id := range ids {
+		p.mu.Lock()
+		pg, ok := p.open[id]
+		p.mu.Unlock()
+		if ok {
+			p.relay.register(ctx, p.app, id, snap, pg.fields, pg.subs...)
 		}
 	}
 }
@@ -86,6 +99,8 @@ func (p *pages) openPage(ctx context.Context, id, snap string, fields []string, 
 
 // closeAll unregisters every open page.
 func (p *pages) closeAll(ctx context.Context) {
+	p.sending.Lock()
+	defer p.sending.Unlock()
 	p.mu.Lock()
 	open := p.open
 	p.open, p.reread = map[string]page{}, map[string]bool{}
