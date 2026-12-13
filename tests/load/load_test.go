@@ -73,13 +73,13 @@ func TestLoad(t *testing.T) {
 	}()
 	// The first probes reach the relay once the service has caught up, and
 	// after the page reads again if its snapshot came before the stream
-	// started. The rows it read are never sent: by the take they are older
-	// than the second it leaves them, so they do not count as missed.
+	// started. The rows it read are never sent, so measuring starts after
+	// them.
 	if !p.waitHeard(ctx, time.Minute) {
 		t.Fatal("no change of the quiet app reached the relay within a minute")
 	}
 	wait(ctx, 2*time.Second)
-	p.take()
+	p.restart()
 	relay.take()
 	s.stats.takePeak()
 
@@ -105,8 +105,8 @@ func TestLoad(t *testing.T) {
 		}
 		report.add(r)
 		t.Log(r.String())
-		if r.probe.missing > 0 || r.probe.maxDelay > time.Second {
-			t.Errorf("%s: the quiet app missed %d changes and waited up to %s for one", ph.name, r.probe.missing, r.probe.maxDelay)
+		if r.probe.late > 0 || r.probe.maxDelay > time.Second {
+			t.Errorf("%s: %d changes of the quiet app had not reached the relay a second after their commit, and the slowest heard took %s", ph.name, r.probe.late, r.probe.maxDelay)
 		}
 		select {
 		case <-relay.ended:
@@ -115,6 +115,12 @@ func TestLoad(t *testing.T) {
 			t.Fatalf("%s: %v", ph.name, err)
 		default:
 		}
+	}
+	// A change late when its phase ended that has not come 5 s after the
+	// last is lost.
+	wait(ctx, 5*time.Second)
+	if n := p.lost(); n > 0 {
+		t.Errorf("%d changes of the quiet app never reached the relay", n)
 	}
 	out := report.String()
 	t.Log("\n" + out)

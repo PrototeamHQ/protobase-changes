@@ -25,14 +25,17 @@ type probe struct {
 	// committed holds when each row not heard of yet committed, and early
 	// when each row heard of before its commit returned was heard of.
 	committed, early map[string]time.Time
-	latencies        []time.Duration
+	// overdue holds the rows a take found unheard over a second after their
+	// commit: late then, and lost if never heard.
+	overdue   map[string]bool
+	latencies []time.Duration
 	// writes are the commits since the last take, and slowWrites those that
 	// took Postgres longer than probeEvery.
 	writes, slowWrites int
 }
 
 func newProbe(db *pgxpool.Pool) *probe {
-	return &probe{db: db, committed: map[string]time.Time{}, early: map[string]time.Time{}}
+	return &probe{db: db, committed: map[string]time.Time{}, early: map[string]time.Time{}, overdue: map[string]bool{}}
 }
 
 // run writes rows until ctx ends.
@@ -73,6 +76,10 @@ func (p *probe) run(ctx context.Context) error {
 func (p *probe) heard(id string, at time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.overdue[id] {
+		delete(p.overdue, id)
+		return
+	}
 	committed, ok := p.committed[id]
 	if !ok {
 		p.early[id] = at
@@ -104,9 +111,9 @@ func (p *probe) waitHeard(ctx context.Context, d time.Duration) bool {
 // probeResult is what the quiet app saw over one phase.
 type probeResult struct {
 	writes, slowWrites int
-	// missing counts the rows committed a second before the phase ended
-	// that never reached the relay.
-	missing            int
+	// late counts the rows committed over a second before the phase ended
+	// that had not reached the relay by then.
+	late               int
 	p50, p99, maxDelay time.Duration
 }
 
@@ -118,7 +125,8 @@ func (p *probe) take() probeResult {
 	cutoff := time.Now().Add(-time.Second)
 	for id, at := range p.committed {
 		if at.Before(cutoff) {
-			r.missing++
+			r.late++
+			p.overdue[id] = true
 			delete(p.committed, id)
 		}
 	}
@@ -128,4 +136,20 @@ func (p *probe) take() probeResult {
 	}
 	p.latencies, p.writes, p.slowWrites = nil, 0, 0
 	return r
+}
+
+// restart forgets what the probe measured so far, the rows it found late
+// included.
+func (p *probe) restart() {
+	p.take()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.overdue = map[string]bool{}
+}
+
+// lost counts the rows found late that have not reached the relay since.
+func (p *probe) lost() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.overdue)
 }

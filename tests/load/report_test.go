@@ -23,8 +23,8 @@ type row struct {
 }
 
 func (r row) String() string {
-	return fmt.Sprintf("%s: quiet p50 %s p99 %s max %s, %d missing, %d slow writes of %d; service peak %d MiB, %.1f cores; sent %s",
-		r.phase, ms(r.probe.p50), ms(r.probe.p99), ms(r.probe.maxDelay), r.probe.missing, r.probe.slowWrites, r.probe.writes,
+	return fmt.Sprintf("%s: quiet p50 %s p99 %s max %s, %d late, %d slow writes of %d; service peak %d MiB, %.1f cores; sent %s",
+		r.phase, ms(r.probe.p50), ms(r.probe.p99), ms(r.probe.maxDelay), r.probe.late, r.probe.slowWrites, r.probe.writes,
 		r.peak>>20, r.cpu.Seconds()/r.elapsed.Seconds(), r.sent())
 }
 
@@ -48,11 +48,11 @@ func (r *report) add(x row) { r.rows = append(r.rows, x) }
 
 func (r *report) String() string {
 	var b strings.Builder
-	b.WriteString("| Phase | What the noisy app does | Quiet app p50 / p99 / max | Quiet changes missed | Service peak memory | Service CPU | Sent to the relay |\n")
+	b.WriteString("| Phase | What the noisy app does | Quiet app p50 / p99 / max | Quiet changes over a second late | Service peak memory | Service CPU | Sent to the relay |\n")
 	b.WriteString("|---|---|---|---|---|---|---|\n")
 	for _, x := range r.rows {
 		fmt.Fprintf(&b, "| %s | %s | %s / %s / %s | %d | %d MiB | %.1f cores over %.0f s | %s |\n",
-			x.phase, x.note, ms(x.probe.p50), ms(x.probe.p99), ms(x.probe.maxDelay), x.probe.missing,
+			x.phase, x.note, ms(x.probe.p50), ms(x.probe.p99), ms(x.probe.maxDelay), x.probe.late,
 			x.peak>>20, x.cpu.Seconds()/x.elapsed.Seconds(), x.elapsed.Seconds(), x.sent())
 	}
 	return b.String()
