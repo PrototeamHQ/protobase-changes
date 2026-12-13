@@ -139,13 +139,21 @@ func (a *app) sleeping() bool { return !a.awake.Awake() }
 // no retry and nothing logged, and starts it again at once when it wakes. Its feed,
 // with every consumer, live query and relay connection on it, stays as it
 // is: the slot holds the WAL meanwhile, so the reader resumes after the last
-// change the feed took in.
+// change the feed took in. Its hub takes no put or resume meanwhile.
 func (a *app) setSleeping(sleeping bool) {
 	if sleeping {
+		a.hubSleeping(true)
 		a.awake.Sleep()
 		return
 	}
 	a.awake.Wake(a.ctx)
+	a.hubSleeping(false)
+}
+
+func (a *app) hubSleeping(sleeping bool) {
+	if a.hub != nil {
+		a.hub.SetSleeping(sleeping)
+	}
 }
 
 // stop ends what start runs, waits for it and closes the store. The slot

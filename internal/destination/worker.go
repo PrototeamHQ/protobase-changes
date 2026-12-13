@@ -248,6 +248,11 @@ func (w *worker) try(ctx context.Context, g gathered) error {
 	if err == nil {
 		return w.done(ctx, g)
 	}
+	// A try the worker's stop cut off, such as when the app's database
+	// sleeps, is no failed try: the batch keeps its count for the next run.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if !errors.As(err, &f) {
 		return err
 	}

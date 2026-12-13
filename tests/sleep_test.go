@@ -31,6 +31,7 @@ type sleepyApp struct {
 	admin   *pgx.Conn
 	db      *pgx.Conn
 	svc     *service
+	base    string
 	write   func(sleeping bool)
 	frames  chan received
 	relayWS *websocket.Conn
@@ -90,7 +91,8 @@ func newSleepyApp(t *testing.T, ctx context.Context) *sleepyApp {
 		t.Fatalf("migrate: %v\n%s", err, out)
 	}
 	a.svc = startService(t, ctx, bin, cfgFile)
-	a.connectRelay(ctx, "http://"+listen)
+	a.base = "http://" + listen
+	a.connectRelay(ctx, a.base)
 
 	// A page reads once the stream started, which makes the slot active.
 	waitActive(t, ctx, name)
@@ -183,6 +185,23 @@ func (a *sleepyApp) insert(ctx context.Context, id int, body string) {
 // takeAway makes the app's database refuse every connection and ends the
 // ones it has, the replication connection included, as Postgres does when
 // it shuts down: the service then cannot reach it at all.
+// putDestinations puts a set with no destinations, issued at iat, and
+// returns the status it got.
+func (a *sleepyApp) putDestinations(ctx context.Context, iat int64) int {
+	a.t.Helper()
+	set := seal(a.t, map[string]any{"iss": issuer, "iat": iat, "destinations": []map[string]any{}})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, a.base+serve.DestinationsPath("shop"), strings.NewReader(set))
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
 func (a *sleepyApp) takeAway(ctx context.Context) {
 	a.t.Helper()
 	exec(a.t, ctx, a.admin, "ALTER DATABASE "+a.name+" ALLOW_CONNECTIONS false")
@@ -230,6 +249,10 @@ func TestSleepAndWakeKeepTheLiveQuery(t *testing.T) {
 	// Past the waits after the first two failures, when a reader that
 	// failed would have tried again twice.
 	a.quiet(3500 * time.Millisecond)
+	// Its destinations, kept in the database, wait for the wake.
+	if got := a.putDestinations(ctx, time.Now().Unix()); got != http.StatusServiceUnavailable {
+		t.Fatalf("put destinations while sleeping: %d, want 503", got)
+	}
 	if got := a.svc.logged(); len(got) != 0 {
 		t.Fatalf("the sleeping app logged %q, want nothing", got)
 	}
@@ -247,6 +270,9 @@ func TestSleepAndWakeKeepTheLiveQuery(t *testing.T) {
 	}
 	a.insert(ctx, 3, "awake")
 	expectBodies(t, a.next(ctx, 30*time.Second), "r1:awake")
+	if got := a.putDestinations(ctx, time.Now().Unix()+1); got != http.StatusNoContent {
+		t.Fatalf("put destinations once awake: %d, want 204", got)
+	}
 	for _, msg := range a.svc.logged() {
 		if msg != "reloaded the config" {
 			t.Fatalf("the wake logged %q", msg)

@@ -23,6 +23,9 @@ var (
 	// ErrNotLoaded means the hub has not read the app's kept set and states
 	// yet, such as while its store cannot be reached.
 	ErrNotLoaded = errors.New("the app's destinations are not loaded yet")
+	// ErrSleeping means the app's database sleeps: the hub takes no put or
+	// resume until it wakes, as the store may be that database.
+	ErrSleeping = errors.New("the app's database sleeps")
 )
 
 // Hub runs one app's destinations, a worker each. It is safe for concurrent use.
@@ -44,6 +47,10 @@ type Hub struct {
 	ready  chan struct{}
 	raw    string
 	set    Set
+
+	// sleeping is whether the app's database sleeps, as SetSleeping says.
+	sleeping bool
+
 	// states holds the states of destinations that do not run yet, until a
 	// worker takes one or a set removes its destination.
 	states map[string]held
@@ -168,6 +175,9 @@ func (h *Hub) Put(ctx context.Context, raw string) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.sleeping {
+		return ErrSleeping
+	}
 	if !h.loaded {
 		return ErrNotLoaded
 	}
@@ -239,6 +249,9 @@ func (h *Hub) takeState(name string) held {
 func (h *Hub) Resume(name string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.sleeping {
+		return ErrSleeping
+	}
 	if !h.loaded {
 		return ErrNotLoaded
 	}
@@ -251,6 +264,14 @@ func (h *Hub) Resume(name string) error {
 	default:
 	}
 	return nil
+}
+
+// SetSleeping sets whether the app's database sleeps. Once it returns, no
+// put reaches the store until it is set awake again; Run does not stop here.
+func (h *Hub) SetSleeping(sleeping bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sleeping = sleeping
 }
 
 // Stored returns the lowest cursor the store holds of a destination of the
