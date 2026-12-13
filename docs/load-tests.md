@@ -17,7 +17,7 @@ A run takes about two minutes. It logs one line for each phase, and `PCS_LOAD_RE
 
 ## What it checks
 
-The test fails when the relay connection ends, when a change of the quiet app never reaches the relay, when one takes longer than a second, when a million-row transaction raises the service's memory by more than 64 MiB, or when a live query on columns the rows lack, or one that opens while the app's tail is full, ends with `gap`: the first as one does when matching falls behind, the second as one placed where the next transaction the tail drops leaves it. The test also fails when the noisy app's writers get an error or commit nothing. For each phase it also reports the service's peak resident memory and CPU, and what the relay was sent, by app and kind.
+The test fails when the relay connection ends, when a change of the quiet app never reaches the relay, when one takes longer than a second, when a million-row transaction raises the service's memory by more than 64 MiB, or when a live query on columns the rows lack, or one that opens while the app's tail is full, ends with `gap`: the first as one does when matching falls behind, the second as one placed where the next transaction the tail drops leaves it. The test also fails when the noisy app's writers get an error or commit nothing, or when a page cannot take the snapshot to read again. For each phase it also reports the service's peak resident memory and CPU, and what the relay was sent, by app and kind.
 
 | Phase | What the noisy app does |
 |---|---|

@@ -30,7 +30,8 @@ type phase struct {
 // TestLoad runs each phase in turn and reports, for each, what the quiet app
 // saw and what the service took. It fails when the relay connection ends,
 // when a change of the quiet app never reaches the relay, when one takes
-// longer than a second, or when the noisy app's writers fail.
+// longer than a second, or when the noisy app's writers or a page's re-read
+// fail.
 func TestLoad(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
@@ -52,8 +53,14 @@ func TestLoad(t *testing.T) {
 		noisyPages.gap(id)
 	})
 	quietPages.relay, noisyPages.relay = relay, relay
-	go quietPages.rereadLoop(ctx)
-	go noisyPages.rereadLoop(ctx)
+	rereadErr := make(chan error, 2)
+	for _, pages := range []*pages{quietPages, noisyPages} {
+		go func() {
+			if err := pages.rereadLoop(ctx); err != nil {
+				rereadErr <- err
+			}
+		}()
+	}
 	quietPages.openPage(ctx, "q", mustSnapshot(t, ctx, quiet), []string{"body"}, sub("items", eq("tenant", 1)))
 	probeCtx, stopProbe := context.WithCancel(ctx)
 	probeErr := make(chan error, 1)
@@ -104,6 +111,8 @@ func TestLoad(t *testing.T) {
 		select {
 		case <-relay.ended:
 			t.Fatalf("%s: the relay connection ended", ph.name)
+		case err := <-rereadErr:
+			t.Fatalf("%s: %v", ph.name, err)
 		default:
 		}
 	}

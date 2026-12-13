@@ -4,6 +4,7 @@ package load
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -32,12 +33,14 @@ func newPages(app string, db *pgxpool.Pool) *pages {
 	return &pages{app: app, db: db, open: map[string]page{}, reread: map[string]bool{}}
 }
 
-// rereadLoop registers the pages that got gap again, once a second, until ctx ends.
-func (p *pages) rereadLoop(ctx context.Context) {
+// rereadLoop registers the pages that got gap again, once a second, until
+// ctx ends. It returns the error of a snapshot it could not take, after
+// which no page reads again.
+func (p *pages) rereadLoop(ctx context.Context) error {
 	for {
 		wait(ctx, time.Second)
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		p.mu.Lock()
 		ids := p.reread
@@ -47,8 +50,11 @@ func (p *pages) rereadLoop(ctx context.Context) {
 			continue
 		}
 		snap, err := snapshot(ctx, p.db)
+		if ctx.Err() != nil {
+			return nil
+		}
 		if err != nil {
-			return
+			return fmt.Errorf("the %s app's pages cannot read again: %w", p.app, err)
 		}
 		for id := range ids {
 			p.mu.Lock()
