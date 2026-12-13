@@ -147,9 +147,14 @@ func (p *probe) restart() {
 	p.overdue = map[string]bool{}
 }
 
-// lost counts the rows found late that have not reached the relay since.
-func (p *probe) lost() int {
+// finish returns, once the probe has stopped writing, the slowest change
+// heard since the last take, and how many rows have not reached the relay:
+// those found late and those written since.
+func (p *probe) finish() (slowest time.Duration, lost int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.overdue)
+	for _, d := range p.latencies {
+		slowest = max(slowest, d)
+	}
+	return slowest, len(p.overdue) + len(p.committed)
 }

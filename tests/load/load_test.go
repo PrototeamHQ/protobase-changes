@@ -68,12 +68,13 @@ func TestLoad(t *testing.T) {
 	probeCtx, stopProbe := context.WithCancel(ctx)
 	probeErr := make(chan error, 1)
 	go func() { probeErr <- p.run(probeCtx) }()
-	defer func() {
+	endProbe := sync.OnceFunc(func() {
 		stopProbe()
 		if err := <-probeErr; err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	defer endProbe()
 	// The first probes reach the relay once the service has caught up, and
 	// after the page reads again if its snapshot came before the stream
 	// started. The rows it read are never sent, so measuring starts after
@@ -119,11 +120,12 @@ func TestLoad(t *testing.T) {
 		default:
 		}
 	}
-	// A change late when its phase ended that has not come 5 s after the
-	// last is lost.
+	// The probe stops, and its last changes have 5 s to come: one that has
+	// not by then, late when its phase ended or written since, is lost.
+	endProbe()
 	wait(ctx, 5*time.Second)
-	if n := p.lost(); n > 0 {
-		t.Errorf("%d changes of the quiet app never reached the relay", n)
+	if slowest, lost := p.finish(); lost > 0 || slowest > time.Second {
+		t.Errorf("after the last phase, %d changes of the quiet app never reached the relay, and the slowest heard took %s", lost, slowest)
 	}
 	// A re-read may have failed since the last phase.
 	stopRereads()
