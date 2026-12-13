@@ -4,7 +4,7 @@
 
 ## Running them
 
-They run on Linux only, as they read the service's memory and CPU from `/proc`. They need a Postgres 18 server with `wal_level=logical` and a role that may create databases. Each app gets a database of its own, `load_quiet` and `load_noisy`, made afresh and dropped with its slot at the end:
+They run on Linux only, as they read the service's memory and CPU from `/proc`. They need a disposable Postgres 18 server with `wal_level=logical`, reached as a superuser, such as the image's `postgres`: the suite creates databases, and in each a publication of all tables, which only a superuser may create. Each app gets a database of its own, `load_quiet` and `load_noisy`, made afresh and dropped with its slot at the end:
 
 ```sh
 docker run -d --name pcs-load -e POSTGRES_PASSWORD=test -p 127.0.0.1:5432:5432 postgres:18 -c wal_level=logical
