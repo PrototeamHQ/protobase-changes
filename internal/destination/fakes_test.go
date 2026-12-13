@@ -40,6 +40,9 @@ type memStore struct {
 	failDefinitions int
 	failDeletes     int
 	failPuts        int
+	// stall, once set, makes the next put of a set close it and wait for
+	// its ctx to end, as a write waiting on a lock.
+	stall chan struct{}
 }
 
 func newMemStore() *memStore { return &memStore{raw: map[string]string{}, states: map[string]State{}} }
@@ -56,7 +59,16 @@ func (m *memStore) Definitions(_ context.Context, app string) (string, error) {
 	return m.raw[app], nil
 }
 
-func (m *memStore) PutDefinitions(_ context.Context, app, raw string) error {
+func (m *memStore) PutDefinitions(ctx context.Context, app, raw string) error {
+	m.mu.Lock()
+	stall := m.stall
+	m.stall = nil
+	m.mu.Unlock()
+	if stall != nil {
+		close(stall)
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.raw[app] = raw

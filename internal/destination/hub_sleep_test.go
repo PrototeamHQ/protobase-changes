@@ -46,10 +46,56 @@ func TestASleepingHubTakesNoPutOrResume(t *testing.T) {
 	}
 }
 
+func TestSleepEndsAPutStuckInTheStore(t *testing.T) {
+	f := newFeed(t, 100)
+	rc := newReceiver(t, ok)
+	store := newMemStore()
+	kept := setToken(t, now.Unix(), hook(rc.server.URL))
+	h := startHub(t, f, store, kept, "")
+	started(t, store, "orders-hook")
+
+	stalled := make(chan struct{})
+	store.mu.Lock()
+	store.stall = stalled
+	store.mu.Unlock()
+	put := make(chan error, 1)
+	go func() { put <- h.Put(context.Background(), setToken(t, now.Unix()+1)) }()
+	<-stalled
+	slept := make(chan struct{})
+	go func() {
+		h.SetSleeping(true)
+		close(slept)
+	}()
+	select {
+	case <-slept:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a put stuck in the store held the sleep back")
+	}
+	if err := <-put; !errors.Is(err, ErrSleeping) {
+		t.Fatalf("the stuck put ended with %v, want ErrSleeping", err)
+	}
+	store.mu.Lock()
+	raw := store.raw["shop"]
+	store.mu.Unlock()
+	if raw != kept {
+		t.Fatal("the stuck put replaced the kept set")
+	}
+
+	h.SetSleeping(false)
+	if err := h.Put(context.Background(), setToken(t, now.Unix()+1)); err != nil {
+		t.Fatalf("put once awake: %v", err)
+	}
+}
+
 func TestAStopMidAnswerIsNoFailedTry(t *testing.T) {
 	f := newFeed(t, 100)
 	var hits atomic.Int32
+	var mu sync.Mutex
+	var ids []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		ids = append(ids, r.Header.Get("webhook-id"))
+		mu.Unlock()
 		if hits.Add(1) > 1 {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -77,6 +123,8 @@ func TestAStopMidAnswerIsNoFailedTry(t *testing.T) {
 
 	order(f, 120, "1", "", "open")
 	<-answering
+	// A transaction the batch did not hold comes in meanwhile.
+	order(f, 130, "2", "", "open")
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("run ended with %v", err)
@@ -88,9 +136,11 @@ func TestAStopMidAnswerIsNoFailedTry(t *testing.T) {
 	ctx, cancel = context.WithCancel(context.Background())
 	defer cancel()
 	go func() { done <- h.Run(ctx) }()
-	eventually(t, "the cursor past 120", func() bool { s, _ := store.state("orders-hook"); return s.Position.LSN == 120 })
-	if n := hits.Load(); n != 2 {
-		t.Fatalf("%d tries, want the cut-off batch sent once more", n)
+	eventually(t, "the cursor past 130", func() bool { s, _ := store.state("orders-hook"); return s.Position.LSN == 130 })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ids) != 3 || ids[1] != ids[0] || ids[2] == ids[0] {
+		t.Fatalf("webhook ids %q, want the cut-off batch once more under its id, then the next", ids)
 	}
 	cancel()
 	<-done

@@ -47,10 +47,6 @@ type Hub struct {
 	ready  chan struct{}
 	raw    string
 	set    Set
-
-	// sleeping is whether the app's database sleeps, as SetSleeping says.
-	sleeping bool
-
 	// states holds the states of destinations that do not run yet, until a
 	// worker takes one or a set removes its destination.
 	states map[string]held
@@ -59,6 +55,9 @@ type Hub struct {
 	ctx     context.Context
 	errs    chan error
 	running map[string]*running
+
+	// gate turns puts away while the app's database sleeps.
+	gate *gate
 }
 
 // held is a destination's state between workers: unsaved when the worker
@@ -79,7 +78,7 @@ func NewHub(f *feed.Feed, store Store, sender *Sender, log *slog.Logger) *Hub {
 	return &Hub{
 		app: f.App, feed: f, store: store, sender: sender, log: log.With("app", f.App.Name),
 		delays: retryDelays, now: time.Now, running: map[string]*running{}, removed: map[string]bool{},
-		ready: make(chan struct{}),
+		ready: make(chan struct{}), gate: newGate(),
 	}
 }
 
@@ -173,11 +172,21 @@ func (h *Hub) Put(ctx context.Context, raw string) error {
 	if err != nil {
 		return err
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.sleeping {
+	ctx, done, err := h.gate.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	err = h.put(ctx, set, raw)
+	if err != nil && errors.Is(context.Cause(ctx), ErrSleeping) {
 		return ErrSleeping
 	}
+	return err
+}
+
+func (h *Hub) put(ctx context.Context, set Set, raw string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !h.loaded {
 		return ErrNotLoaded
 	}
@@ -247,11 +256,11 @@ func (h *Hub) takeState(name string) held {
 
 // Resume wakes a paused or gone destination, or tries a failed batch now.
 func (h *Hub) Resume(name string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.sleeping {
+	if h.gate.asleep() {
 		return ErrSleeping
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !h.loaded {
 		return ErrNotLoaded
 	}
@@ -266,13 +275,10 @@ func (h *Hub) Resume(name string) error {
 	return nil
 }
 
-// SetSleeping sets whether the app's database sleeps. Once it returns, no
-// put reaches the store until it is set awake again; Run does not stop here.
-func (h *Hub) SetSleeping(sleeping bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.sleeping = sleeping
-}
+// SetSleeping sets whether the app's database sleeps. Falling asleep ends
+// the puts under way, and once it returns no put reaches the store until it
+// is set awake again; Run does not stop here.
+func (h *Hub) SetSleeping(sleeping bool) { h.gate.set(sleeping) }
 
 // Stored returns the lowest cursor the store holds of a destination of the
 // set that delivers, running or waiting for a run of the hub; ok is false
