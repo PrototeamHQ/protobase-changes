@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,10 @@ type service struct {
 // connection serves both.
 func startService(t *testing.T, apps []appDB) *service {
 	t.Helper()
+	// Elsewhere the service's memory and CPU would read as 0, and pass.
+	if runtime.GOOS != "linux" {
+		t.Fatalf("the load suite runs on Linux only: it reads the service's memory and CPU from /proc, which %s lacks", runtime.GOOS)
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "protobase-changes")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/protobase-changes")
