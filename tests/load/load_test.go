@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,13 +54,15 @@ func TestLoad(t *testing.T) {
 		noisyPages.gap(id)
 	})
 	quietPages.relay, noisyPages.relay = relay, relay
+	rereadCtx, stopRereads := context.WithCancel(ctx)
 	rereadErr := make(chan error, 2)
+	var rereads sync.WaitGroup
 	for _, pages := range []*pages{quietPages, noisyPages} {
-		go func() {
-			if err := pages.rereadLoop(ctx); err != nil {
+		rereads.Go(func() {
+			if err := pages.rereadLoop(rereadCtx); err != nil {
 				rereadErr <- err
 			}
-		}()
+		})
 	}
 	quietPages.openPage(ctx, "q", mustSnapshot(t, ctx, quiet), []string{"body"}, sub("items", eq("tenant", 1)))
 	probeCtx, stopProbe := context.WithCancel(ctx)
@@ -121,6 +124,13 @@ func TestLoad(t *testing.T) {
 	wait(ctx, 5*time.Second)
 	if n := p.lost(); n > 0 {
 		t.Errorf("%d changes of the quiet app never reached the relay", n)
+	}
+	// A re-read may have failed since the last phase.
+	stopRereads()
+	rereads.Wait()
+	close(rereadErr)
+	for err := range rereadErr {
+		t.Error(err)
 	}
 	out := report.String()
 	t.Log("\n" + out)
