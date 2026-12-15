@@ -5,13 +5,20 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
 	"github.com/PrototeamHQ/protobase-changes/internal/config"
+	"github.com/PrototeamHQ/protobase-changes/internal/destination"
 )
+
+// readOnly is Postgres' read_only_sql_transaction, which a write freeze or a
+// read-only transaction answers a write with.
+const readOnly = "25006"
 
 // SQL is a destination store in a SQL database. It is safe for concurrent use.
 type SQL struct {
@@ -43,10 +50,16 @@ func (s *SQL) Close() error { return s.db.Close() }
 // table names a table of the store, in its schema where the dialect has one.
 func (s *SQL) table(name string) string { return s.d.prefix + name }
 
-// exec runs one statement, naming the store in its error.
+// exec runs one statement, naming the store in its error, and
+// destination.ErrReadOnly when Postgres refused it as read-only.
 func (s *SQL) exec(ctx context.Context, query string, args ...any) error {
-	if _, err := s.db.ExecContext(ctx, query, args...); err != nil {
-		return fmt.Errorf("%s store: %w", s.d.name, err)
+	_, err := s.db.ExecContext(ctx, query, args...)
+	if err == nil {
+		return nil
 	}
-	return nil
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == readOnly {
+		return fmt.Errorf("%s store: %w: %w", s.d.name, destination.ErrReadOnly, err)
+	}
+	return fmt.Errorf("%s store: %w", s.d.name, err)
 }

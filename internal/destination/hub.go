@@ -26,6 +26,9 @@ var (
 	// ErrSleeping means the app's database sleeps: the hub takes no put or
 	// resume until it wakes, as the store may be that database.
 	ErrSleeping = errors.New("the app's database sleeps")
+	// ErrReadOnly means the store refused a write as read-only, such as while
+	// the app's deploy freezes its database's writes: a later try may pass.
+	ErrReadOnly = errors.New("the store refuses writes for now")
 )
 
 // Hub runs one app's destinations, a worker each. It is safe for concurrent use.

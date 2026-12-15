@@ -68,6 +68,31 @@ func TestPostgresStore(t *testing.T) {
 	storetest.RoundTrip(t, s)
 }
 
+// A deploy's write freeze refuses the store's writes as read-only, which the
+// service answers with 503 so the app tries again, rather than 500.
+func TestPostgresStoreTellsAReadOnlyRefusal(t *testing.T) {
+	url := databaseURL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db := connect(t, ctx, url)
+	s := postgresStore(t, ctx, db, url)
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, ctx, db, `CREATE FUNCTION changes.frozen() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'read-only for now' USING ERRCODE = 'read_only_sql_transaction'; END $$`)
+	exec(t, ctx, db, "CREATE TRIGGER frozen BEFORE INSERT OR UPDATE ON changes.definitions "+
+		"FOR EACH STATEMENT EXECUTE FUNCTION changes.frozen()")
+	err := s.PutDefinitions(ctx, "shop", "a set")
+	if !errors.Is(err, destination.ErrReadOnly) {
+		t.Fatalf("put while frozen: %v, want ErrReadOnly", err)
+	}
+	exec(t, ctx, db, "DROP TRIGGER frozen ON changes.definitions")
+	if err := s.PutDefinitions(ctx, "shop", "a set"); err != nil {
+		t.Fatalf("put after the thaw: %v", err)
+	}
+}
+
 // hookReceiver records the events of every signed batch it gets.
 type hookReceiver struct {
 	mu      sync.Mutex
