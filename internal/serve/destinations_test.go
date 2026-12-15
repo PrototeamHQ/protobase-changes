@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -166,5 +167,12 @@ func TestPutDestinationsRefusesAnUnreadableBody(t *testing.T) {
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, DestinationsPath("shop"), brokenBody{}))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("answered %d, want 400", rec.Code)
+	}
+}
+
+func TestAReadOnlyStoreAsksToTryAgain(t *testing.T) {
+	refused := fmt.Errorf("store: postgres store: %w: frozen", destination.ErrReadOnly)
+	if code, _ := status(refused); code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", code)
 	}
 }

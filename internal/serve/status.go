@@ -64,6 +64,8 @@ func status(err error) (int, string) {
 		return http.StatusServiceUnavailable, "the app's database sleeps; try again once it wakes"
 	case errors.Is(err, destination.ErrNotLoaded):
 		return http.StatusServiceUnavailable, "the app's destinations are not loaded yet"
+	case errors.Is(err, destination.ErrReadOnly):
+		return http.StatusServiceUnavailable, "the app's database refuses writes for now; try again"
 	case errors.Is(err, errBody):
 		return http.StatusBadRequest, "the body could not be read"
 	case errors.Is(err, errTooLarge):
