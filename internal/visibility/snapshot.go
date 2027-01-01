@@ -35,9 +35,13 @@ func Parse(text string) (Snapshot, error) {
 		return Snapshot{}, ErrInvalid
 	}
 	xmax, err := strconv.ParseUint(parts[1], 10, 64)
-	if err != nil || xmax < xmin || xmax > 1<<62 {
+	if err != nil || xmin > 1<<62 || xmax > 1<<62 {
 		return Snapshot{}, ErrInvalid
 	}
+	// A new slot's exported snapshot may end below its start, such as
+	// 20101:20100:, as Postgres moves its xmax only at a commit. Postgres
+	// checks xmin first, so it saw every transaction before xmin and no other.
+	xmax = max(xmin, xmax)
 	s := Snapshot{xmin: xmin, xmax: xmax, inProgress: map[uint64]bool{}}
 	if parts[2] == "" {
 		return s, nil

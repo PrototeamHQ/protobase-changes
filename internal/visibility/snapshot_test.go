@@ -59,8 +59,22 @@ func TestSawAll(t *testing.T) {
 	}
 }
 
+func TestEndBelowStart(t *testing.T) {
+	s := parse(t, "20101:20100:")
+	for xid, want := range map[uint32]bool{20099: true, 20100: true, 20101: false, 20102: false} {
+		if got := s.Saw(xid); got != want {
+			t.Errorf("Saw(%d) = %v, want %v", xid, got, want)
+		}
+	}
+	for text, want := range map[string]bool{"20101:20101:": true, "20101:20103:20101": true, "20100:20101:20100": false, "20100:20100:": false} {
+		if got := parse(t, text).SawAll(s); got != want {
+			t.Errorf("%s SawAll %v, want %v", text, got, want)
+		}
+	}
+}
+
 func TestParseRefuses(t *testing.T) {
-	for _, text := range []string{"", "1:2", "a:2:", "5:4:", "1:5:7", "1:5:0", "1:5:2,", "1:2:3:4"} {
+	for _, text := range []string{"", "1:2", "a:2:", "5:4:4", "4611686018427387905:5:", "1:5:7", "1:5:0", "1:5:2,", "1:2:3:4"} {
 		if _, err := Parse(text); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%q: %v", text, err)
 		}
