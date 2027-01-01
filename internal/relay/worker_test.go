@@ -210,7 +210,7 @@ func TestRefusedRegisters(t *testing.T) {
 		"no session":     register("x", map[string]any{"cursor": seal(f, 100), "sid": ""}),
 		"both starts":    register("x", map[string]any{"cursor": seal(f, 100), "snapshot": "11:11:"}),
 		"no start":       register("x", nil),
-		"bad snapshot":   register("x", map[string]any{"snapshot": "11:10:"}),
+		"bad snapshot":   register("x", map[string]any{"snapshot": "11:12"}),
 		"bad cursor":     register("x", map[string]any{"cursor": "abc"}),
 	}
 	for name, m := range cases {
